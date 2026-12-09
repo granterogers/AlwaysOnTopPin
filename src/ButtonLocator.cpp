@@ -400,14 +400,19 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
             outMin = uiaRect;
             return true;
         }
-        // Only override when the two don't overlap at all. Standard DWM-drawn frames answer
-        // hit-tests from DefWindowProc's classic metrics, which are narrower and offset from
-        // the buttons DWM actually draws (and UIA reports correctly), so a partial overlap
-        // means UIA is right; no overlap means UIA is reporting something else (Firefox).
+        // Only override when the two don't overlap at all and agree on the button's size.
+        // Standard DWM-drawn frames answer hit-tests from DefWindowProc's classic metrics,
+        // which are narrower and offset from the buttons DWM actually draws (and UIA reports
+        // correctly): usually a partial overlap, but in high-contrast mode the classic buttons
+        // are less than half as wide and sit entirely inside maximize/close. So a much
+        // narrower hit-test button means UIA is right; a same-size button elsewhere means UIA
+        // is reporting something else (Firefox).
         RECT hit{};
         bool hitMin = HitTestButton(target, frame, dpi, HTMINBUTTON, hit);
         reportsButtons = hitMin;
-        if (hitMin && (hit.right <= uiaRect.left || hit.left >= uiaRect.right)) {
+        bool disjoint = hit.right <= uiaRect.left || hit.left >= uiaRect.right;
+        bool sameSize = (hit.right - hit.left) * 4 >= (uiaRect.right - uiaRect.left) * 3;
+        if (hitMin && disjoint && sameSize) {
             if (trace) *trace += L"hit-test overrides uia (minimize)\n";
             controls.clear(); // UIA's bounds for this window can't be trusted
             outMin = hit;

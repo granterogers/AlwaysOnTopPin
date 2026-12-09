@@ -28,6 +28,8 @@ behaves like a native caption button in every app tested.
   covering one of them (using the app's own hit-testing and its UI Automation controls to tell
   the two apart, re-checked 1 s and 3 s after the window appears or changes size, since such
   title bars finish laying out a moment later).
+- High-contrast mode: the pin sits beside minimize on standard windows (it landed on the
+  maximize button, misled by the much smaller classic button hit areas).
 - Close-only dialogs and tool windows get the pin right beside their (narrower) close button
   instead of a guessed position.
 - The pin hides while a window is full-screen (browser F11, video players) or has dropped its
