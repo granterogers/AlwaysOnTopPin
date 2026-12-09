@@ -8,6 +8,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the release (unticked: dry run that builds and uploads the files as an artifact)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -59,7 +64,7 @@ jobs:
           $embedded = (Get-Item build\WinPin.exe).VersionInfo.ProductVersion
           if ($embedded -ne '${{ steps.v.outputs.version }}') { throw "Exe reports version $embedded, expected ${{ steps.v.outputs.version }}" }
 
-      - name: Publish release
+      - name: Prepare release files
         if: steps.v.outputs.exists == 'false'
         shell: pwsh
         run: |
@@ -91,5 +96,19 @@ jobs:
           ) + $section
           Set-Content -Path notes.md -Value ($notes -join "`n") -Encoding utf8
 
+          Copy-Item notes.md dist\release-notes.md
+
+      - name: Upload release files (dry run)
+        if: steps.v.outputs.exists == 'false' && github.event_name == 'workflow_dispatch' && !inputs.publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run
+          path: dist
+
+      - name: Publish
+        if: steps.v.outputs.exists == 'false' && (github.event_name == 'push' || inputs.publish)
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.v.outputs.version }}'
           gh release create "v$ver" dist\WinPin.exe dist\WinPin.exe.sha256 dist\install.ps1 `
-            --title "WinPin v$ver" --notes-file notes.md --target $env:GITHUB_SHA
+            --title "WinPin v$ver" --notes-file dist\release-notes.md --target $env:GITHUB_SHA
