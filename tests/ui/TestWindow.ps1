@@ -1,7 +1,7 @@
 # Opens one throwaway test window of a given kind and runs its message loop until closed.
 # Windows PowerShell 5.1:  powershell.exe -NoProfile -File TestWindow.ps1 -Kind light -Title "..."
 param(
-    [ValidateSet('light', 'dark', 'dialog', 'toolwindow', 'nomax', 'wpf', 'blocker', 'unaware')]
+    [ValidateSet('light', 'dark', 'dialog', 'toolwindow', 'nomax', 'wpf', 'blocker', 'unaware', 'maximized')]
     [string]$Kind = 'light',
     [string]$Title = 'WinPin test window'
 )
@@ -62,6 +62,7 @@ switch ($Kind) {
     }
     'toolwindow' { $f.FormBorderStyle = 'SizableToolWindow' }
     'nomax' { $f.MaximizeBox = $false }
+    'maximized' { $f.WindowState = 'Maximized' }
     'blocker' { $f.BackColor = [System.Drawing.Color]::FromArgb(200, 220, 255) }
 }
 

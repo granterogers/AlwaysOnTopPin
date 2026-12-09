@@ -67,3 +67,11 @@ set_target_properties(WinPin PROPERTIES OUTPUT_NAME "WinPin")
 # The app manifest is already embedded via winpin.rc (resource ID 1); suppress the
 # linker's own auto-generated manifest to avoid a duplicate-resource link error.
 target_link_options(WinPin PRIVATE /MANIFEST:NO)
+
+# Diagnostics probe for the UI test matrix (not shipped). Off by default.
+option(WINPIN_BUILD_PROBE "Build WinPinProbe.exe (UI-test diagnostics)" OFF)
+if(WINPIN_BUILD_PROBE)
+    add_executable(WinPinProbe tests/probe/probe.cpp src/ButtonLocator.cpp src/dpi_utils.cpp)
+    target_include_directories(WinPinProbe PRIVATE src)
+    target_link_libraries(WinPinProbe PRIVATE user32 ole32 oleaut32 uuid uiautomationcore dwmapi shcore advapi32)
+endif()

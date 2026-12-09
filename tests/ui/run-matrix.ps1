@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)] [string]$Exe,
     [Parameter(Mandatory)] [string]$Out,
     [int]$ScaleStep = 0,          # 0 = 100% on the CI VM; 1 = 125%; 2 = 150%
-    [string]$Only = ''            # optional regex over scenario names
+    [string]$Only = '',           # optional regex over scenario names
+    [string]$Probe = ''           # optional WinPinProbe.exe: dumps what WinPin's locator sees
 )
 
 $ErrorActionPreference = 'Continue'
@@ -17,6 +18,13 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Exe = (Resolve-Path $Exe).Path
+if ($Probe -and (Test-Path $Probe)) { $Probe = (Resolve-Path $Probe).Path } else { $Probe = '' }
+function Probe($h, $file) {
+    if (-not $Probe) { return $null }
+    $txt = & $Probe ('{0:X}' -f $h.ToInt64()) 2>&1 | Out-String
+    Set-Content -Path $file -Value $txt -Encoding UTF8
+    return ($txt -split "`n" | Where-Object { $_ -match '^(uia|pin|frame) ' }) -join ' | '
+}
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes, WindowsBase
 Add-Type -TypeDefinition (Get-Content -Raw "$here\Harness.cs") -ReferencedAssemblies System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes, WindowsBase
@@ -143,6 +151,7 @@ foreach ($s in $scenarios) {
 
         $r.normal = Measure-Pin $h 'normal'
         $r.UiaButtons = [H]::UiaButtons($h, 80, 400)
+        $r.probe = Probe $h "$Out\$name-probe.txt"
         TitleShot $h "$Out\$name-a-unpinned.png"
 
         $pin = [H]::PinFor($h)
@@ -178,6 +187,7 @@ foreach ($s in $scenarios) {
             # Maximized.
             [H]::Activate($h); [H]::ShowWindow($h, 3) | Out-Null; Start-Sleep 1; Settle
             $r.maximized = Measure-Pin $h 'maximized'
+            $r.probeMax = Probe $h "$Out\$name-probe-max.txt"
             TitleShot $h "$Out\$name-g-maximized.png"
             [H]::ShowWindow($h, 9) | Out-Null; Start-Sleep 1
             [H]::Place($h, 120, 120, 900, 560); Settle
@@ -219,6 +229,24 @@ if (-not $Only -or 'overlap' -match $Only) {
     [void]$results.Add($o)
     [H]::PostMessage($a, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Start-Sleep 1
+}
+
+if (-not $Only -or 'twomax' -match $Only) {
+    Log '=== two maximized windows (second one opens maximized over the first)'
+    $np = Start-Process notepad.exe -PassThru
+    $a = [H]::WaitFind('notepad', $null, $null, 15000)
+    [H]::Activate($a); [H]::ShowWindow($a, 3) | Out-Null; Settle
+    TestWin maximized 'WinPin second maximized' | Out-Null
+    $b = [H]::WaitFind('powershell', 'WinPin second maximized', $null, 20000)
+    Settle; Settle
+    $pa = [H]::PinFor($a); $pb = [H]::PinFor($b)
+    [H]::Shot($screen.Width - 400, 0, 400, 70, "$Out\93-twomax-second.png", 2)
+    # Both maximized windows sit at the same place, so count pins at the top-right corner.
+    $atCorner = @([H]::WindowsOfClass('WinPinOverlayWnd') | Where-Object { $rr = New-Object H+RECT; [void][H]::GetWindowRect($_, [ref]$rr); $rr.Top -le 2 -and $rr.Right -gt ($screen.Width - 300) }).Count
+    [void]$results.Add([ordered]@{ name = 'two-maximized'; secondZoomed = [H]::IsZoomed($b); pinsAtCorner = $atCorner; ok = ($atCorner -ge 2) })
+    foreach ($w in @($a, $b)) { [H]::PostMessage($w, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+    Start-Sleep 1
+    try { Stop-Process -Id $np.Id -Force } catch {}
 }
 
 if (-not $Only -or 'minimize' -match $Only) {

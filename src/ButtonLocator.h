@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <string>
 #include <unordered_map>
 
 struct PinPosition {
@@ -24,6 +25,10 @@ public:
     PinPosition Locate(HWND target);
     void Forget(HWND target);
 
+    // Diagnostics (used by the test probe, not by WinPin itself): every element the UIA walk
+    // visits for this window, with what it decided.
+    std::wstring Describe(HWND target);
+
 private:
     struct Cached {
         // Pin cell relative to the visible frame: left/right measured back from frame.right,
@@ -36,7 +41,8 @@ private:
         ULONGLONG queriedAt = 0;
     };
 
-    bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin);
+    bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
+                            std::wstring* trace = nullptr);
     RECT GeometricMinimize(HWND target, const RECT& frame, UINT dpi);
 
     void* m_uia = nullptr;          // IUIAutomation*

@@ -37,6 +37,13 @@ jobs:
         shell: cmd
         run: scripts\build.bat
 
+      - name: Build diagnostics probe
+        if: matrix.build == 'current'
+        shell: pwsh
+        run: |
+          cmake -S . -B build-probe -A x64 -DWINPIN_BUILD_PROBE=ON
+          cmake --build build-probe --config Release --target WinPinProbe
+
       - name: Check static CRT
         shell: pwsh
         run: |
@@ -55,7 +62,7 @@ jobs:
 
       - name: Run UI matrix
         shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run-matrix.ps1 -Exe build\WinPin.exe -Out ui-out -ScaleStep ${{ matrix.scale }}
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run-matrix.ps1 -Exe build\WinPin.exe -Out ui-out -ScaleStep ${{ matrix.scale }} -Probe build-probe\Release\WinPinProbe.exe
 
       - name: Upload results
         if: always()

@@ -60,6 +60,8 @@ void WindowTracker::RescanAll() {
         HWND hwnd = it->first;
         if (!IsEligible(hwnd)) {
             m_overlayHwnds.erase(it->second.overlay->Handle());
+            m_overlayHwnds.erase(it->second.border->Handle());
+            m_locator.Forget(hwnd);
             it = m_tracked.erase(it);
         } else {
             ++it;
@@ -100,11 +102,20 @@ BOOL CALLBACK WindowTracker::EnumWindowsProcThunk(HWND hwnd, LPARAM lParam) {
 bool WindowTracker::IsDuplicateOfTracked(HWND hwnd) const {
     // Some apps (WebView2-hosted panels in particular) spin up a second top-level HWND
     // with the exact same bounds as the one the user actually sees, which would otherwise
-    // earn its own, visually overlapping pin. Treat near-identical bounds as one window.
+    // earn its own, visually overlapping pin. Treat near-identical bounds within the same
+    // process as one window — but never two maximized windows, which legitimately share
+    // the same bounds (two maximized apps, or two maximized browser windows).
     RECT r{};
     if (!GetWindowRect(hwnd, &r)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    bool zoomed = IsZoomed(hwnd) != FALSE;
     for (const auto& [trackedHwnd, tracked] : m_tracked) {
         if (trackedHwnd == hwnd) continue;
+        DWORD trackedPid = 0;
+        GetWindowThreadProcessId(trackedHwnd, &trackedPid);
+        if (trackedPid != pid) continue;
+        if (zoomed && IsZoomed(trackedHwnd)) continue;
         RECT tr{};
         if (!GetWindowRect(trackedHwnd, &tr)) continue;
         if (std::abs(r.left - tr.left) <= 2 && std::abs(r.top - tr.top) <= 2 &&

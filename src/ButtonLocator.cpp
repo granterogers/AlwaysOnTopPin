@@ -6,6 +6,7 @@
 #include <oleauto.h>
 #include <uiautomation.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -86,7 +87,8 @@ void ButtonLocator::Forget(HWND target) {
     m_cache.erase(target);
 }
 
-bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin) {
+bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
+                                       std::wstring* trace) {
     auto* uia = reinterpret_cast<IUIAutomation*>(m_uia);
     auto* cr = reinterpret_cast<IUIAutomationCacheRequest*>(m_cacheRequest);
     auto* walker = reinterpret_cast<IUIAutomationTreeWalker*>(m_walker);
@@ -113,6 +115,20 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
         UINT dpi;
         std::vector<Candidate>& out;
         int& budget;
+        std::wstring* trace;
+
+        void Trace(IUIAutomationElement* e, const RECT& r, CONTROLTYPEID type, int depth, const wchar_t* what) {
+            if (!trace) return;
+            BSTR name = nullptr, id = nullptr;
+            e->get_CachedName(&name);
+            e->get_CachedAutomationId(&id);
+            wchar_t line[512];
+            swprintf_s(line, L"%*s%d [%ld,%ld %ldx%ld] '%s' id='%s' -> %s\n", depth * 2, L"", static_cast<int>(type),
+                       r.left, r.top, r.right - r.left, r.bottom - r.top, name ? name : L"", id ? id : L"", what);
+            if (name) SysFreeString(name);
+            if (id) SysFreeString(id);
+            *trace += line;
+        }
 
         void Consider(IUIAutomationElement* e, const RECT& r) {
             int w = r.right - r.left, h = r.bottom - r.top;
@@ -144,15 +160,19 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
                 RECT r{};
                 child->get_CachedBoundingRectangle(&r);
                 bool empty = r.right <= r.left || r.bottom <= r.top;
+                CONTROLTYPEID type = 0;
+                child->get_CachedControlType(&type);
                 if (!empty && Intersects(r, strip)) {
-                    CONTROLTYPEID type = 0;
-                    child->get_CachedControlType(&type);
                     if (type == UIA_ButtonControlTypeId) {
+                        size_t before = out.size();
                         Consider(child, r);
+                        Trace(child, r, type, depth, out.size() > before ? (out.back().namedMinimize ? L"candidate (named minimize)" : L"candidate") : L"button rejected");
                     } else if (depth < 16) {
+                        Trace(child, r, type, depth, L"descend");
                         Walk(child, depth + 1);
                     }
                 } else if (empty && depth < 3) {
+                    Trace(child, r, type, depth, L"descend (empty bounds)");
                     // Some frameworks report empty bounds for structural containers near the root.
                     Walk(child, depth + 1);
                 }
@@ -163,7 +183,7 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
             }
             if (child) child->Release();
         }
-    } w{walker, cr, strip, frame, dpi, candidates, budget};
+    } w{walker, cr, strip, frame, dpi, candidates, budget, trace};
 
     w.Walk(root, 0);
     root->Release();
@@ -281,4 +301,25 @@ PinPosition ButtonLocator::Locate(HWND target) {
     pos.rect.bottom = frame.top + c.fromTopB;
     pos.valid = pos.rect.right > pos.rect.left && pos.rect.bottom > pos.rect.top;
     return pos;
+}
+
+std::wstring ButtonLocator::Describe(HWND target) {
+    RECT frame = VisibleFrame(target);
+    UINT dpiValue = dpi::GetDpiForWindowSafe(target);
+    std::wstring out;
+    wchar_t head[256];
+    swprintf_s(head, L"frame [%ld,%ld %ldx%ld] dpi %u zoomed %d\n", frame.left, frame.top,
+               frame.right - frame.left, frame.bottom - frame.top, dpiValue, IsZoomed(target) ? 1 : 0);
+    out += head;
+    RECT minRect{};
+    bool ok = FindMinimizeViaUia(target, frame, dpiValue, minRect, &out);
+    swprintf_s(head, L"uia %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
+               minRect.right - minRect.left, minRect.bottom - minRect.top);
+    out += head;
+    Forget(target);
+    PinPosition p = Locate(target);
+    swprintf_s(head, L"pin [%ld,%ld %ldx%ld]\n", p.rect.left, p.rect.top, p.rect.right - p.rect.left,
+               p.rect.bottom - p.rect.top);
+    out += head;
+    return out;
 }
