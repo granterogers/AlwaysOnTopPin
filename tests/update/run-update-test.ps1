@@ -26,6 +26,15 @@ function Check($scenario, $what, [bool]$ok, $detail = '') {
     [void]$results.Add([pscustomobject]@{ Scenario = $scenario; Check = $what; Ok = $ok; Detail = $detail })
     Log ("  {0} {1} {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $what, $detail)
 }
+# Runs an install command in a child Windows PowerShell; its stderr must not abort this script.
+function Install($url) {
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & powershell.exe -NoProfile -Command "irm $url | iex" 2>&1 | ForEach-Object { Log "  | $_" }
+        return $LASTEXITCODE
+    } finally { $ErrorActionPreference = $eap }
+}
 function Version($path) { if (Test-Path $path) { (Get-Item $path).VersionInfo.ProductVersion } else { '' } }
 function Sha($path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() }
 function StopAll {
@@ -199,8 +208,8 @@ try {
     $installDir = Join-Path $env:LOCALAPPDATA 'Programs\WinPin'
     $installed = Join-Path $installDir 'WinPin.exe'
     $env:WINPIN_INSTALL_BASE = "$root/dl"
-    & powershell.exe -NoProfile -Command "irm $root/dl/install.ps1 | iex" 2>&1 | ForEach-Object { Log "  | $_" }
-    Check 'H' 'install command succeeded' ($LASTEXITCODE -eq 0)
+    $code = Install "$root/dl/install.ps1"
+    Check 'H' 'install command succeeded' ($code -eq 0)
     Check 'H' 'installed to %LOCALAPPDATA%\Programs\WinPin' ((Test-Path $installed) -and (Sha $installed) -eq $newHash)
     $runValue = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name WinPin -ErrorAction SilentlyContinue).WinPin
     Check 'H' 'Run at Startup entry points at the installed exe' ($runValue -eq "`"$installed`"") $runValue
@@ -208,15 +217,15 @@ try {
     Check 'H' 'WinPin started from the install folder' $running
 
     Log '=== H2: running the install command again replaces the running copy'
-    & powershell.exe -NoProfile -Command "irm $root/dl/install.ps1 | iex" 2>&1 | ForEach-Object { Log "  | $_" }
+    $code = Install "$root/dl/install.ps1"
     $one = WaitUntil { (WinPinProcs).Count -eq 1 -and (WinPinProcs)[0].Path -eq $installed } 10
-    Check 'H2' 'reinstall succeeded, one copy running' ($LASTEXITCODE -eq 0 -and $one)
+    Check 'H2' 'reinstall succeeded, one copy running' ($code -eq 0 -and $one)
 
     Log '=== H3: a download with the wrong checksum is not installed'
     $before = Sha $installed
     $env:WINPIN_INSTALL_BASE = "$root/dlbad"
-    & powershell.exe -NoProfile -Command "irm $root/dlbad/install.ps1 | iex" 2>&1 | ForEach-Object { Log "  | $_" }
-    Check 'H3' 'install refused' ($LASTEXITCODE -ne 0)
+    $code = Install "$root/dlbad/install.ps1"
+    Check 'H3' 'install refused' ($code -ne 0)
     Check 'H3' 'installed exe untouched' ((Sha $installed) -eq $before)
     Remove-Item Env:\WINPIN_INSTALL_BASE
 } finally {

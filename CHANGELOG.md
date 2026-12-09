@@ -1,9 +1,20 @@
 # Changelog
 
-## v1.1.0 (unreleased)
+## v2.0.0
 
-Production polish: the pin now looks and behaves like a native caption button, in every app
-tested, and stays out of the way when it should.
+WinPin now installs with one command and keeps itself up to date, and the pin looks and
+behaves like a native caption button in every app tested.
+
+**Install and updates**
+- One-line install (PowerShell, no admin): `irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/install.ps1 | iex`.
+  Installs to `%LOCALAPPDATA%\Programs\WinPin`, turns on Run at Startup and starts WinPin.
+- Automatic updates: WinPin checks GitHub Releases a minute after starting and every 15
+  minutes, downloads new versions silently, verifies their SHA-256 against the digest GitHub
+  publishes, swaps itself and restarts (pinned windows stay pinned; no reboot needed).
+- **Check for Updates** in the tray menu; the version is shown in About, the tray tooltip and
+  the exe's file properties.
+- Only one WinPin runs per user session.
+- Releases are built and published by GitHub Actions when the version changes on `main`.
 
 **Placement**
 - Pins and the pinned border are stacked directly above their own window instead of being

@@ -1,13 +1,13 @@
 # WinPin — Handover
 
-Status as of **v1.1.0 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.0.0 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
 WinPin overlays a pin button beside the minimize button of eligible top-level Windows windows.
 Clicking it toggles `WS_EX_TOPMOST` on that window. Pinned windows get a blue pin and a blue
-border. Single static C++17 Win32 executable (~270 KB), CMake + MSVC, no dependencies beyond
-Windows system DLLs.
+border. Single static C++17 Win32 executable, CMake + MSVC, no dependencies beyond Windows system DLLs.
+Since v2.0 it updates itself from GitHub Releases and installs with a one-line PowerShell command.
 
 Repo: <https://github.com/granterogers/AlwaysOnTopPin> · License: MIT · Releases: `WinPin.exe` + SHA-256.
 
@@ -23,12 +23,19 @@ src/PinGlyph.*         icon-font pin glyph (shared with tray icon)
 src/TopmostToggle.*    SetWindowPos TOPMOST/NOTOPMOST + elevation (UIPI) failure detection
 src/TrayIcon.*         Shell_NotifyIcon + context menu
 src/Config.*           winpin.exclude.txt, run-at-startup registry value
+src/Updater.*          self-update: GitHub latest-release check (1 min after start, then 15 min),
+                       download + SHA-256 verify, in-place swap, restart; winpin-update.log
+src/Json.*             minimal JSON reader for the releases API
+src/version.h.in       -> build/generated/version.h (version from CMakeLists project VERSION)
 src/ZOrder.*           keeps a pin/border directly above its own target window in z-order
 src/dpi_utils.*        effective DPI (monitor DPI for DPI-unaware windows), Scale(), Win11 detect
 app.manifest, winpin.rc  Per-Monitor V2 DPI manifest, embedded via the .rc (linker manifest is off)
 scripts/build.bat      one-command local build (vswhere -> vcvars64 -> CMake/NMake)
-.github/workflows      build.yml: Release build on main/PRs. ui-matrix.yml: UI matrix on work branches
+scripts/install.ps1    one-line installer (published as a release asset): irm .../install.ps1 | iex
+.github/workflows      build.yml: build on main/PRs. release.yml: publish vX from main when new.
+                       ui-matrix.yml / update-test.yml: UI matrix and updater test on work branches
 tests/ui               run-matrix.ps1 (+ Harness.cs, TestWindow.ps1): cross-app UI test, screenshots, report
+tests/update           run-update-test.ps1: end-to-end updater + install test (throwaway VM only)
 tests/probe            WinPinProbe.exe (-DWINPIN_BUILD_PROBE=ON): prints what ButtonLocator sees for an HWND
 docs/images            README screenshots
 ```
@@ -148,22 +155,38 @@ Not verified / known soft spots:
   the CI matrix. Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`, for inline `Add-Type` C#
   that uses System.Drawing.
 
-## 7. Releasing
+## 7. Releasing and updates
 
-- A user-level hook auto-tags on push to `main`: first push -> `v1.0.0`, every later push to `main` bumps the
-  **minor** (v1.1.0, v1.2.0...). **Do not tag manually.** Batch changes into as few pushes to `main` as practical,
-  or use PRs and merge when ready.
-- To publish: build with `scripts\build.bat`, compute `Get-FileHash build\WinPin.exe`, then
-  `gh release create vX.Y.Z build\WinPin.exe --title ... --notes ...` against the tag the hook created.
+- **The version lives in `CMakeLists.txt`** (`project(WinPin VERSION x.y.z)`); CMake generates
+  `version.h` from it, which feeds the VERSIONINFO resource, the tray tooltip, About and the updater.
+- **`release.yml`** runs on every push to `main`: if release `v<version>` doesn't exist yet it
+  builds with `scripts\build.bat`, checks static CRT and the embedded version, and publishes the
+  release (tag created at that commit) with `WinPin.exe`, `WinPin.exe.sha256`, `install.ps1` and
+  the version's CHANGELOG section. So: bump the version + CHANGELOG in the PR, merge, done.
+- The user-level hook that auto-tags pushes to `main` (minor bumps) predates this and is not
+  needed any more; its tags don't affect the updater, which only looks at the latest *release*.
+  Disable it to avoid stray tags. **Don't tag manually.**
+- **Updater** (`src/Updater.*`): GET `api.github.com/repos/granterogers/AlwaysOnTopPin/releases/latest`
+  (HTTPS only, TLS 1.2+); newer `tag_name` -> download asset `WinPin.exe` to `WinPin.exe.new`
+  next to the exe, verify SHA-256 against the asset's API `digest` (fallback: the
+  `WinPin.exe.sha256` asset; no hash = no install), check `MZ`; then on the UI thread rename the
+  running exe to `.old`, move `.new` into place, start it with `--after-update` and exit. The new
+  instance waits on the single-instance mutex (`Local\WinPin.SingleInstance.6f1c2d9e`) for the old
+  one, then deletes `.old`. Rolls back if the new exe can't be started. 60 req/h unauthenticated
+  API limit per IP is far above 4 checks/h. Logs to `winpin-update.log` next to the exe.
+- Test builds (`-DWINPIN_UPDATE_TEST=ON`, `-DWINPIN_VERSION_OVERRIDE=0.9.0`) honour
+  `WINPIN_UPDATE_URL`, `WINPIN_UPDATE_FIRST_MS`, `WINPIN_UPDATE_INTERVAL_MS` and allow plain HTTP;
+  release builds compile that out. `update-test.yml` uses them with a local fake release.
+- Users on v1.x have no updater: they need the install command once.
 - Update `CHANGELOG.md` with each release.
 
 ## 8. Roadmap / suggested next steps
 
-1. Add a version resource (`VERSIONINFO`) and show the version in tray > About (bug template asks for it).
+1. Code-sign the exe (SmartScreen) and verify the signature in the updater as well as the SHA-256.
 2. Run `tests/ui/run-matrix.ps1` in Windows Sandbox on a Windows 11 client for the apps the Server
    images lack (modern Notepad, Teams, Office, Settings) and at 150 %/mixed DPI.
 3. Persist pinned windows per exe (optional) and a hotkey toggle for the foreground window.
-4. Code-sign the exe to avoid SmartScreen warnings.
+4. A setting to turn automatic updates off (and a beta channel), if ever wanted.
 5. Placement when an app's own title-bar buttons leave no empty cell within 5 cells of minimize
    (the pin then covers the nearest one), and for apps whose hit-testing doesn't distinguish
    buttons from empty title bar.

@@ -7,8 +7,8 @@
 
 **A pin button on every window's title bar. Click it and that window stays on top.**
 
-WinPin is a tiny, standalone Windows utility (one ~270 KB `.exe`, no installer, no runtime
-to install). It draws a pin next to each window's minimize button; clicking the pin toggles
+WinPin is a tiny, standalone Windows utility (one small `.exe`, no runtime to install) that
+keeps itself up to date. It draws a pin next to each window's minimize button; clicking the pin toggles
 "always on top" for that window. Pinned windows get a blue pin and a blue border so you can
 see at a glance what is floating.
 
@@ -33,16 +33,44 @@ see at a glance what is floating.
 - **DPI-correct** — Per-Monitor V2, including DPI-unaware apps on scaled monitors.
 - **Tray icon** — enable/disable, run at startup, edit/reload the exclusion list, exit.
 - **Exclusion list** — skip any app by executable name.
+- **Keeps itself up to date** — checks GitHub Releases every 15 minutes and installs new
+  versions silently (verified by SHA-256), then restarts itself; no reboot ever needed.
 - **Tiny and self-contained** — statically linked CRT, single executable.
 
-## Download
+## Install
 
-Grab `WinPin.exe` from the [latest release](https://github.com/granterogers/AlwaysOnTopPin/releases/latest)
-(a SHA-256 checksum is published with each release), put it anywhere, and run it. Look for the
-pin icon in the system tray.
+Paste this into PowerShell (no admin rights needed):
 
-> The binary is not code-signed, so Windows SmartScreen may warn the first time you run it.
-> You can also build it yourself in a minute — see below.
+```powershell
+irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/install.ps1 | iex
+```
+
+From `cmd.exe` or the Run box (Win+R):
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/install.ps1 | iex"
+```
+
+It downloads the latest `WinPin.exe`, checks its SHA-256, installs it to
+`%LOCALAPPDATA%\Programs\WinPin`, turns on **Run at Startup** and starts it. Look for the pin
+icon in the system tray. Run the same command again at any time to reinstall.
+
+Prefer a plain download? Grab `WinPin.exe` from the
+[latest release](https://github.com/granterogers/AlwaysOnTopPin/releases/latest) (with its
+SHA-256), put it in a folder you can write to, and run it. It updates itself from there.
+
+> The binary is not code-signed, so Windows SmartScreen may warn if you download it with a
+> browser. You can also build it yourself in a minute — see below.
+
+### Updates
+
+WinPin checks for a new release a minute after it starts and then every 15 minutes. When there
+is one it downloads it next to itself, verifies it against the SHA-256 GitHub publishes for the
+release, swaps it in and restarts — silently, in about a second, with pinned windows staying
+pinned. **Check for Updates** in the tray menu checks right away and tells you the result. Update
+activity is logged to `winpin-update.log` next to the exe. WinPin needs to be in a folder it can
+write to (the install command takes care of that); copies under `Program Files` can't update
+themselves. Only one WinPin runs per user session.
 
 ## Using WinPin
 
@@ -52,7 +80,8 @@ Right-click the tray icon for:
 - **Run at Startup** — adds/removes a `HKCU\...\Run` entry
 - **Edit Exclusion List...** — opens `winpin.exclude.txt` (next to the .exe) in Notepad
 - **Reload Exclusions** — re-reads that file without restarting
-- **About WinPin** / **Exit**
+- **Check for Updates** — check GitHub now instead of waiting for the next 15-minute check
+- **About WinPin** (shows the version) / **Exit**
 
 ### Exclusion list
 
@@ -114,6 +143,7 @@ runs on a clean machine.
 | `PinGlyph` | Pin / pinned glyph from the system icon font, centred on its true ink bounds; shared with the tray icon |
 | `TopmostToggle` | `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)`, distinguishing UIPI failures from others |
 | `TrayIcon`, `Config`, `dpi_utils` | Tray menu, exclusion list + startup registry toggle, DPI helpers |
+| `Updater`, `Json` | Self-update from GitHub Releases (WinHTTP, SHA-256 via CNG, in-place swap and restart); minimal JSON reader |
 
 For design rationale, gotchas and the roadmap, see [docs/HANDOVER.md](docs/HANDOVER.md).
 
@@ -123,6 +153,19 @@ For design rationale, gotchas and the roadmap, see [docs/HANDOVER.md](docs/HANDO
 caption buttons, writing a report and screenshots. It moves the mouse and opens/closes apps, so
 run it only in a throwaway session (Windows Sandbox or a VM); the **UI matrix** workflow runs it
 on GitHub-hosted Windows VMs at 100 % and 125 %.
+
+`tests/update/run-update-test.ps1` (the **Update test** workflow) checks the self-updater end to
+end on a throwaway VM: an older build updating from a local fake release and from the real
+GitHub release, tampered downloads being refused, the single-instance hand-over, and the
+one-line install. It kills WinPin processes and edits the HKCU Run key, so never run it on your
+own desktop.
+
+## Releasing
+
+Bump `project(WinPin VERSION x.y.z)` in `CMakeLists.txt`, add a `## vx.y.z` section to
+`CHANGELOG.md`, and merge to `main`. The **Release** workflow builds and checks `WinPin.exe` and
+publishes release `vx.y.z` with the exe, its SHA-256 and `install.ps1`; installed copies pick it
+up within 15 minutes. Pushes to `main` that don't change the version publish nothing.
 
 ## Contributing
 
