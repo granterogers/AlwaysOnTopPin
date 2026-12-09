@@ -28,8 +28,8 @@ public static class TW {
 
 # Per-monitor aware by default (like most modern apps); 'unaware' keeps the bitmap-stretched
 # legacy behaviour that WinPin has to special-case.
-if ($Kind -ne 'unaware') { [void][TW]::SetThreadDpiAwarenessContext([IntPtr]-4) }
-else { [void][TW]::SetThreadDpiAwarenessContext([IntPtr]-1) }
+if ($Kind -ne 'unaware') { [void][TW]::SetThreadDpiAwarenessContext([IntPtr](-4)) }
+else { [void][TW]::SetThreadDpiAwarenessContext([IntPtr](-1)) }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing

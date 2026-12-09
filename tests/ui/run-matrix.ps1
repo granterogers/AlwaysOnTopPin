@@ -49,7 +49,7 @@ $page = "$tmp\page.html"
 Set-Content $page '<html><head><title>WinPin test page</title></head><body style="font:20px Segoe UI;margin:40px">WinPin browser test page</body></html>'
 
 function TestWin($kind, $title) {
-    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$here\TestWindow.ps1", '-Kind', $kind, '-Title', "`"$title`"") -WindowStyle Hidden -PassThru
+    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', "`"$here\TestWindow.ps1`"", '-Kind', $kind, '-Title', "`"$title`"") -PassThru
 }
 
 $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
@@ -61,6 +61,7 @@ $browserArgs = @('--no-first-run', '--no-default-browser-check', '--disable-sync
 # name, launch {}, find {} -> hwnd
 $scenarios = @(
     @{ Name = 'winforms-light';  Launch = { TestWin light 'WinPin light' };          Find = { [H]::WaitFind('powershell', 'WinPin light', $null, 20000) } }
+    @{ Name = 'winforms-longtitle'; Launch = { TestWin light ('WinPin long title ' + ('- lorem ipsum dolor sit amet ' * 8)) }; Find = { [H]::WaitFind('powershell', 'WinPin long title', $null, 20000) } }
     @{ Name = 'winforms-dark';   Launch = { TestWin dark 'WinPin dark' };            Find = { [H]::WaitFind('powershell', 'WinPin dark', $null, 20000) } }
     @{ Name = 'winforms-unaware';Launch = { TestWin unaware 'WinPin unaware' };      Find = { [H]::WaitFind('powershell', 'WinPin unaware', $null, 20000) } }
     @{ Name = 'dialog-closeonly';Launch = { TestWin dialog 'WinPin dialog' };        Find = { [H]::WaitFind('powershell', 'WinPin dialog', $null, 20000) } }
@@ -68,7 +69,7 @@ $scenarios = @(
     @{ Name = 'nomaximize';      Launch = { TestWin nomax 'WinPin nomax' };          Find = { [H]::WaitFind('powershell', 'WinPin nomax', $null, 20000) } }
     @{ Name = 'wpf';             Launch = { TestWin wpf 'WinPin wpf' };              Find = { [H]::WaitFind('powershell', 'WinPin wpf', $null, 30000) } }
     @{ Name = 'notepad';         Launch = { Start-Process notepad.exe -PassThru };   Find = { [H]::WaitFind('notepad', $null, $null, 15000) } }
-    @{ Name = 'cmd-console';     Launch = { Start-Process cmd.exe -ArgumentList '/k title WinPin console' -PassThru }; Find = { [H]::WaitFind($null, 'WinPin console', $null, 15000) } }
+    @{ Name = 'cmd-console';     Launch = { Start-Process cmd.exe -ArgumentList '/k title WinPin console' -WindowStyle Normal -PassThru }; Find = { [H]::WaitFind($null, 'WinPin console', $null, 15000) } }
     @{ Name = 'explorer';        Launch = { Start-Process explorer.exe -ArgumentList 'C:\Windows\Fonts' -PassThru }; Find = { [H]::WaitFind('explorer', $null, 'CabinetWClass', 15000) } }
     @{ Name = 'regedit';         Launch = { Start-Process regedit.exe -PassThru };   Find = { [H]::WaitFind('regedit', $null, $null, 15000) } }
     @{ Name = 'taskmgr';         Launch = { Start-Process taskmgr.exe -PassThru };   Find = { [H]::WaitFind('Taskmgr', $null, $null, 15000) } }
@@ -93,7 +94,7 @@ function TitleShot($h, $path, $extraLeft = 330) {
     $w = [Math]::Min($screen.Width - $x, $f.Right - $x + 8); $hh = 64
     [H]::Shot($x, $y, $w, $hh, $path, 2)
 }
-function Measure($h, $tag) {
+function Measure-Pin($h, $tag) {
     $f = [H]::Frame($h)
     $pin = [H]::PinFor($h)
     $uiaMin = [H]::UiaMinimize($h)
@@ -110,6 +111,8 @@ function Measure($h, $tag) {
         pinInk = if ($pin.Right -gt 0) { [H]::InkBox($pin, 40) } else { $null }
         minInk = if ($uiaMin.Right -gt 0) { [H]::InkBox($uiaMin, 40) } else { $null }
         pinBgPixel = if ($pin.Right -gt 0) { [H]::Pixel($pin.Left + 2, $pin.Top + 2) } else { $null }
+        pinCenterScreen = if ($pin.Right -gt 0) { [H]::Pixel([int](($pin.Left + $pin.Right) / 2), [int](($pin.Top + $pin.Bottom) / 2)) } else { $null }
+        pinCenterGdi = if ($pin.Right -gt 0) { [H]::GdiPixel([int](($pin.Left + $pin.Right) / 2), [int](($pin.Top + $pin.Bottom) / 2)) } else { $null }
     }
     $midY = if ($uiaMin.Right -gt 0) { [int](($uiaMin.Top + $uiaMin.Bottom) / 2) } else { $f.Top + 15 }
     $m.hitRow = [H]::HitTestRow($h, $midY, 300)
@@ -127,14 +130,14 @@ foreach ($s in $scenarios) {
     try {
         $proc = & $s.Launch
         $h = & $s.Find
-        if ($h -eq [IntPtr]::Zero) { $r.notes += 'window not found'; Log 'window not found'; [void]$results.Add($r); continue }
+        if ($h -eq [IntPtr]::Zero) { $r.notes += 'window not found'; Log "window not found. Visible windows:`n$([H]::ListTopLevel())"; continue }
         $r.class = [H]::ClassOf($h); $r.title = [H]::TitleOf($h)
         $r.style = '0x{0:X}' -f [H]::Style($h); $r.exstyle = '0x{0:X}' -f [H]::ExStyle($h)
         Start-Sleep 1
         [H]::Place($h, 120, 120, 900, 560); [H]::Activate($h); Settle
         [H]::MoveMouse(10, $screen.Height - 300); Settle
 
-        $r.normal = Measure $h 'normal'
+        $r.normal = Measure-Pin $h 'normal'
         $r.UiaButtons = [H]::UiaButtons($h, 80, 400)
         TitleShot $h "$Out\$name-a-unpinned.png"
 
@@ -155,7 +158,7 @@ foreach ($s in $scenarios) {
             TitleShot $h "$Out\$name-d-pinned.png"
             $f = [H]::Frame($h)
             [H]::Shot([Math]::Max(0, $f.Left - 12), [Math]::Max(0, $f.Top - 12), [Math]::Min($screen.Width, $f.Right - $f.Left + 24), [Math]::Min($screen.Height, $f.Bottom - $f.Top + 24), "$Out\$name-e-pinned-window.png", 1)
-            $r.pinned = Measure $h 'pinned'
+            $r.pinned = Measure-Pin $h 'pinned'
             $c = Center ([H]::PinFor($h))
             [H]::Click($c.X, $c.Y); Start-Sleep -Milliseconds 600
             $after2 = [H]::IsTopmost($h)
@@ -166,11 +169,11 @@ foreach ($s in $scenarios) {
             [H]::MoveMouse(10, $screen.Height - 300)
             [H]::Activate($blocker); Settle
             TitleShot $h "$Out\$name-f-inactive.png"
-            $r.inactive = Measure $h 'inactive'
+            $r.inactive = Measure-Pin $h 'inactive'
 
             # Maximized.
             [H]::Activate($h); [H]::ShowWindow($h, 3) | Out-Null; Start-Sleep 1; Settle
-            $r.maximized = Measure $h 'maximized'
+            $r.maximized = Measure-Pin $h 'maximized'
             TitleShot $h "$Out\$name-g-maximized.png"
             [H]::ShowWindow($h, 9) | Out-Null; Start-Sleep 1
             [H]::Place($h, 120, 120, 900, 560); Settle

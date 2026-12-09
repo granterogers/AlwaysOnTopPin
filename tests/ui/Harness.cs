@@ -271,10 +271,27 @@ public static class H {
     public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); Thread.Sleep(30); keybd_event(vk, 0, 2, UIntPtr.Zero); }
 
     // ---------- pixels ----------
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+    // SRCCOPY | CAPTUREBLT: CAPTUREBLT makes the copy include layered windows (WinPin's overlays).
     public static Bitmap Grab(int x, int y, int w, int h) {
         var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+        using (var g = Graphics.FromImage(bmp)) {
+            IntPtr dst = g.GetHdc(); IntPtr src = GetDC(IntPtr.Zero);
+            BitBlt(dst, 0, 0, w, h, src, x, y, 0x00CC0020 | 0x40000000);
+            ReleaseDC(IntPtr.Zero, src); g.ReleaseHdc(dst);
+        }
+        // GDI leaves alpha at 0; make the image opaque.
+        var data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        var px = new int[w * h]; Marshal.Copy(data.Scan0, px, 0, px.Length);
+        for (int i = 0; i < px.Length; i++) px[i] |= unchecked((int)0xFF000000);
+        Marshal.Copy(px, 0, data.Scan0, px.Length); bmp.UnlockBits(data);
         return bmp;
+    }
+    public static string ListTopLevel() {
+        var sb = new StringBuilder();
+        foreach (var h in TopLevel(true)) { RECT r; GetWindowRect(h, out r);
+            sb.AppendFormat("{0} | {1} | {2} | style=0x{3:X}\n", ClassOf(h), TitleOf(h), r, Style(h)); }
+        return sb.ToString();
     }
     public static void Shot(int x, int y, int w, int h, string path, int zoom) {
         using (var src = Grab(x, y, w, h)) {
@@ -287,6 +304,14 @@ public static class H {
                 big.Save(path, ImageFormat.Png);
             }
         }
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    // What WinPin itself sees when it samples the screen (GDI GetPixel on the screen DC).
+    public static string GdiPixel(int x, int y) {
+        IntPtr dc = GetDC(IntPtr.Zero); uint c = GetPixel(dc, x, y); ReleaseDC(IntPtr.Zero, dc);
+        return string.Format("#{0:X2}{1:X2}{2:X2}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
     }
     public static string Pixel(int x, int y) { using (var b = Grab(x, y, 1, 1)) { var c = b.GetPixel(0, 0); return string.Format("#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B); } }
 

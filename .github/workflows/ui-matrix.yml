@@ -13,12 +13,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
-        scale: [0, 1]
+        # scale: 0 = 100 %, 1 = 125 %. build: current = this commit, baseline = v1.0.0 sources
+        # (same harness) for before/after comparisons.
+        include:
+          - { os: windows-2025, scale: 1, build: baseline }
+          - { os: windows-2025, scale: 0, build: baseline }
+          - { os: windows-2022, scale: 1, build: baseline }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Use v1.0.0 sources (baseline)
+        if: matrix.build == 'baseline'
+        shell: pwsh
+        run: git checkout v1.0.0 -- src CMakeLists.txt winpin.rc app.manifest
 
       - name: Build (scripts\build.bat)
         shell: cmd
@@ -48,5 +59,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ui-${{ matrix.os }}-scale${{ matrix.scale }}
+          name: ui-${{ matrix.os }}-scale${{ matrix.scale }}-${{ matrix.build }}
           path: ui-out
