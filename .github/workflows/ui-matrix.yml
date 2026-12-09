@@ -1,0 +1,52 @@
+name: UI matrix
+
+# Cross-app UI test of WinPin on a throwaway Windows VM: launches real apps, clicks the pin,
+# measures it against the native caption buttons and uploads screenshots + a report.
+# Runs on demand and on pushes to work branches; never on main (main pushes create tags).
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+
+jobs:
+  matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+        scale: [0, 1]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (scripts\build.bat)
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Check static CRT
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents build\WinPin.exe
+          $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { throw 'Dynamic CRT dependency found' }
+
+      - name: Install extra test apps
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          choco install vscode -y --no-progress --params "/NoDesktopIcon /NoQuicklaunchIcon /NoContextMenuFiles /NoContextMenuFolders"
+          choco install microsoft-windows-terminal -y --no-progress
+
+      - name: Run UI matrix
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run-matrix.ps1 -Exe build\WinPin.exe -Out ui-out -ScaleStep ${{ matrix.scale }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-${{ matrix.os }}-scale${{ matrix.scale }}
+          path: ui-out
