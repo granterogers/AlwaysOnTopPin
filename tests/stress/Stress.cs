@@ -40,6 +40,10 @@ public static class S {
     [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr proc, uint flags);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr tok);
+    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr t, int cls, IntPtr info, int len, out int ret);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint n);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -127,6 +131,19 @@ public static class S {
             return new long[] { p.PrivateMemorySize64 / 1024, p.WorkingSet64 / 1024, p.HandleCount, gdi, user, p.Threads.Count,
                 (long)p.TotalProcessorTime.TotalMilliseconds };
         } catch { return null; } finally { p.Dispose(); }
+    }
+    // Mandatory integrity level RID of a process (0x2000 medium, 0x3000 high), or <0 on error.
+    public static int Integrity(int pid) {
+        IntPtr hp = OpenProcess(0x1000, false, pid); if (hp == IntPtr.Zero) return -1;
+        IntPtr tok; if (!OpenProcessToken(hp, 0x8, out tok)) { CloseHandle(hp); return -2; }
+        int len; GetTokenInformation(tok, 25, IntPtr.Zero, 0, out len);
+        IntPtr buf = Marshal.AllocHGlobal(Math.Max(len, 64)); int il = -3;
+        if (GetTokenInformation(tok, 25, buf, len, out len)) {
+            IntPtr sid = Marshal.ReadIntPtr(buf);
+            int n = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+            il = Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(n - 1)));
+        }
+        Marshal.FreeHGlobal(buf); CloseHandle(tok); CloseHandle(hp); return il;
     }
     // Round trip of WM_NULL to WinPin's main window: how long its UI thread takes to answer.
     // -1 = no window found, 10000 = no answer within 10 s.

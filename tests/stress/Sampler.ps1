@@ -18,6 +18,11 @@ while (-not (Test-Path $StopFile)) {
     $phase = if (Test-Path $PhaseFile) { (Get-Content $PhaseFile -Raw).Trim() } else { '' }
     $r = [S]::Resources($TargetPid)
     if ($null -eq $r) {
+        # WinPin was restarted (the click diagnostic does that): follow the new copy.
+        $np = Get-Process WinPin -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($np) { $TargetPid = $np.Id; $lastCpu = $null; $r = [S]::Resources($TargetPid) }
+    }
+    if ($null -eq $r) {
         ('{0:F1},{1},dead,,,,,,,,,' -f $t, $phase) | Add-Content $Csv -Encoding ASCII
     } else {
         $cpu = if ($null -ne $lastCpu -and $t -gt $lastT) { ($r[6] - $lastCpu) / (($t - $lastT) * 1000) * 100 } else { 0 }

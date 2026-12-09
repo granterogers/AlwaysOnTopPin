@@ -11,7 +11,8 @@ param(
     [Parameter(Mandatory)] [string]$Out,
     [int]$ScaleStep = 0,          # 0 = 100 % on the CI VM, 1 = 125 %
     [int]$SoakMinutes = 10,
-    [int]$ChurnSeconds = 180
+    [int]$ChurnSeconds = 180,
+    [string]$Only = ''            # optional regex over phase names (the grid is always opened)
 )
 
 $ErrorActionPreference = 'Continue'
@@ -47,6 +48,7 @@ function ResText() {
     $r = Res; if ($null -eq $r) { return 'WinPin not running' }
     return ('priv {0:F1} MB, handles {1}, GDI {2}, USER {3}, threads {4}' -f ($r[0] / 1024), $r[2], $r[3], $r[4], $r[5])
 }
+function Want($names) { if (-not $Only) { return $true }; foreach ($n in $names) { if ($n -match $Only) { return $true } }; return $false }
 function Alive() { return $null -ne (Get-Process -Id $script:wpid -ErrorAction SilentlyContinue) }
 
 # Polls the placement audit until every window has its pin exactly in place and no stray pins
@@ -79,7 +81,35 @@ function TogglePin($h) {
     if ($null -eq $r) { return $false }
     $before = [S]::IsTopmost($h); $c = Center $r
     [S]::Clicks($c.X, $c.Y, 1, 0); Start-Sleep -Milliseconds 250
-    return ([S]::IsTopmost($h) -ne $before)
+    $flipped = ([S]::IsTopmost($h) -ne $before)
+    if (-not $flipped -and $script:clickDiag -lt 3) { $script:clickDiag++; Log "  click did not toggle '$([S]::TitleOf($h))' pin $r; $(UnderCursor $c)" }
+    return $flipped
+}
+$script:clickDiag = 0
+# What is under the pointer at c: the root window's class, title and process.
+function UnderCursor($c) {
+    $pt = New-Object H+POINT; $pt.X = $c.X; $pt.Y = $c.Y
+    $w = [H]::GetAncestor([H]::WindowFromPoint($pt), 2)
+    return ("under the pointer: {0} '{1}' (pid {2}{3}); foreground '{4}'" -f [S]::ClassOf($w), [S]::TitleOf($w), [S]::PidOf($w),
+        $(if ([S]::PidOf($w) -eq $script:wpid) { ' = WinPin' } else { '' }), [S]::TitleOf([H]::GetForegroundWindow()))
+}
+# Names of the taskbar's notification-area buttons (UI Automation), including the overflow area.
+function TrayNames() {
+    $names = @()
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    foreach ($h in [H]::TopLevel($false)) {
+        if ([S]::ClassOf($h) -notin 'Shell_TrayWnd', 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland') { continue }
+        try { foreach ($e in [System.Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', $cond)) { $names += $e.Current.Name } } catch {}
+    }
+    return $names
+}
+# Show WinPin's icon on the taskbar itself rather than in the hidden-icons area, so it can be seen.
+function TrayPromote() {
+    Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
+        $p = Get-ItemProperty $_.PSPath
+        if ($p.ExecutablePath -like '*WinPin.exe') { Set-ItemProperty $_.PSPath -Name IsPromoted -Value 1 -Type DWord }
+    }
+    Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name EnableAutoTray -Value 0 -Type DWord
 }
 function Farm($mode, $extra = @()) {
     $a = @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', "`"$here\WindowFarm.ps1`"", '-Mode', $mode) + $extra
@@ -106,6 +136,7 @@ if (-not $proc) { $proc = Start-Process -FilePath $Exe -PassThru; Start-Sleep 3;
 else { Log "Using running WinPin $version (pid $($proc.Id)) from $Exe" }
 $script:wpid = $proc.Id
 $baselineOverlays = [S]::CountVisible('WinPinOverlayWnd')
+Log ("Integrity level: harness 0x{0:X}, WinPin 0x{1:X}" -f [S]::Integrity($PID), [S]::Integrity($script:wpid))
 Log "Baseline: $baselineOverlays visible pins; $(ResText)"
 
 $stopFile = "$Out\sampler.stop"; Remove-Item $stopFile -ErrorAction SilentlyContinue
@@ -115,9 +146,11 @@ $rnd = New-Object System.Random 4242
 
 try {
 # ---------------------------------------------------------------- 1. idle baseline
+if (Want @('idle-start')) {
 Phase 'idle-start'
 Start-Sleep 20
 EndPhase
+}
 
 # ---------------------------------------------------------------- 2. window flood
 Phase 'flood'
@@ -130,7 +163,39 @@ Note 'pinsReadyAfterLaunchS' ([Math]::Round($sw.Elapsed.TotalSeconds, 1))
 Shot '10-flood'
 EndPhase
 
+# ---------------------------------------------------------------- 2b. why might a pin click not register?
+if (Want @('click-diag')) {
+# Clicks the same pin with the installed copy, then with a copy the harness starts itself (as
+# the UI matrix does), then after a resolution and a scale change.
+Phase 'click-diag'
+function TryClick($label) {
+    $h = (Grid)[5]
+    [S]::ActivateFast($h); Start-Sleep -Milliseconds 800
+    $r = PinRect $h
+    if ($null -eq $r) { Fail "${label}: no pin on '$([S]::TitleOf($h))'"; return }
+    $c = Center $r
+    $b = [S]::IsTopmost($h); [H]::Click($c.X, $c.Y); Start-Sleep -Milliseconds 700; $a = [S]::IsTopmost($h)
+    $slow = $a -ne $b; if ($a) { [H]::Click($c.X, $c.Y); Start-Sleep -Milliseconds 700 }
+    [S]::ActivateFast($h); Start-Sleep -Milliseconds 800
+    $b = [S]::IsTopmost($h); [S]::Clicks($c.X, $c.Y, 1, 0); Start-Sleep -Milliseconds 700; $a = [S]::IsTopmost($h)
+    $fast = $a -ne $b; if ($a) { [S]::Clicks($c.X, $c.Y, 1, 0); Start-Sleep -Milliseconds 700 }
+    Info ("{0}: slow click toggled={1}, fast click toggled={2}; pin {3}; {4}" -f $label, $slow, $fast, $r, (UnderCursor $c))
+}
+TryClick 'installed copy (started by the installer, before the test set the resolution)'
+Stop-Process -Id $script:wpid -Force; Start-Sleep 1
+$proc = Start-Process -FilePath $Exe -PassThru; $script:wpid = $proc.Id; Start-Sleep 6
+Note 'restarted' ("WinPin restarted by the harness, pid {0}, integrity 0x{1:X}" -f $script:wpid, [S]::Integrity($script:wpid))
+TryClick 'copy started by the harness'
+[void][H]::SetResolution(1600, 900); Start-Sleep 3; [void][H]::SetResolution(1920, 1080); Start-Sleep 4
+TryClick 'same copy after a resolution change'
+$other = if ($ScaleStep -eq 0) { 1 } else { 0 }
+[void][H]::SetScaleStep($other); Start-Sleep 4; [void][H]::SetScaleStep($ScaleStep); Start-Sleep 4
+TryClick 'same copy after a display scale change'
+EndPhase
+}
+
 # ---------------------------------------------------------------- 3. pin and unpin every window
+if (Want @('pin-all')) {
 Phase 'pin-all'
 $ok = 0; $bad = @()
 foreach ($h in Grid) { if (TogglePin $h) { $ok++ } else { $bad += [S]::TitleOf($h) } }
@@ -148,8 +213,10 @@ if ($bad.Count) { Fail "did not unpin: $($bad -join ', ')" }
 $c = Check 'placement (all unpinned)' 'WPS g' 15
 if ($c.audit.Pinned -ne 0 -or $c.audit.Borders -ne 0) { Fail "expected nothing pinned, saw $($c.audit.Pinned) pinned and $($c.audit.Borders) borders" }
 EndPhase
+}
 
 # ---------------------------------------------------------------- 4. rapid clicking on one pin
+if (Want @('rapid-toggle')) {
 Phase 'rapid-toggle'
 $h = (Grid)[0]
 [S]::ActivateFast($h); Start-Sleep -Milliseconds 400
@@ -163,8 +230,10 @@ foreach ($t in @(@{ n = 41; gap = 25; want = $true }, @{ n = 40; gap = 25; want 
 [H]::MoveMouse(5, $screen.Height - 5)
 $c = Check 'placement' 'WPS g' 10
 EndPhase
+}
 
 # ---------------------------------------------------------------- 5. move / resize storms
+if (Want @('move-storm')) {
 Phase 'move-storm'
 $ws = @(Grid | Select-Object -First 20)
 $sw = [Diagnostics.Stopwatch]::StartNew(); $n = 0
@@ -188,8 +257,10 @@ Note 'resizes' "$n resizes in $([Math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
 $c = Check 'placement after resizes' 'WPS g' 15
 Shot '30-after-storm'
 EndPhase
+}
 
 # ---------------------------------------------------------------- 6. real mouse drags
+if (Want @('drag')) {
 Phase 'drag'
 $h = (Grid)[1]
 [void][S]::SetWindowPos($h, [IntPtr]::Zero, 200, 200, 640, 400, 0x14); [S]::ActivateFast($h); Start-Sleep 1
@@ -200,8 +271,10 @@ $c = Check 'placement after pinned drag' 'WPS g' 10
 if ([S]::CountVisible('WinPinBorderWnd') -ne 1) { Fail "expected 1 border after the pinned drag, saw $([S]::CountVisible('WinPinBorderWnd'))" }
 if (-not (TogglePin $h)) { Fail 'could not unpin after drag' }
 EndPhase
+}
 
 # ---------------------------------------------------------------- 7. minimize / maximize / restore storm
+if (Want @('state-storm')) {
 Phase 'state-storm'
 $ws = @(Grid | Where-Object { [S]::TitleOf($_) -match ' (light|dark)$' })
 $n = 0
@@ -217,8 +290,10 @@ if ($left -gt $baselineOverlays) { Fail "all 50 windows minimized but $left pins
 foreach ($h in Grid) { [void][S]::ShowWindow($h, 9) }
 $c = Check 'placement after restoring all' 'WPS g' 20
 EndPhase
+}
 
 # ---------------------------------------------------------------- 8. z-order storm
+if (Want @('zorder-storm')) {
 Phase 'zorder-storm'
 $all = @(Grid)
 $pinned = @($all | Select-Object -First 5)
@@ -236,8 +311,10 @@ $c = Check 'placement' 'WPS g' 10
 Shot '40-zorder'
 foreach ($h in $pinned) { [void](TogglePin $h) }
 EndPhase
+}
 
 # ---------------------------------------------------------------- 9. window churn
+if (Want @('churn')) {
 Phase 'churn'
 $before = Res
 $farmC = Farm churn @('-Seconds', $ChurnSeconds, '-Rate', 8, '-Live', 15)
@@ -256,8 +333,10 @@ if ($before -and $after) {
     if (($after[3] - $before[3]) -gt 50 -or ($after[4] - $before[4]) -gt 50) { Fail 'GDI/USER objects grew by more than 50 across the churn' }
 }
 EndPhase
+}
 
 # ---------------------------------------------------------------- 10. real app churn
+if (Want @('app-churn')) {
 Phase 'app-churn'
 foreach ($h in Grid) { [void][S]::ShowWindow($h, 6) }
 Start-Sleep 2
@@ -294,8 +373,10 @@ if ($extra -gt $baselineOverlays) { Fail "$extra pins still visible after closin
 foreach ($h in Grid) { [void][S]::ShowWindow($h, 9) }
 $c = Check 'placement after restoring the grid' 'WPS g' 20
 EndPhase
+}
 
 # ---------------------------------------------------------------- 11. display scale, resolution and theme changes
+if (Want @('display')) {
 Phase 'display'
 $steps = if ($ScaleStep -eq 0) { @(1, 0) } else { @(0, $ScaleStep) }
 foreach ($s in $steps) {
@@ -320,8 +401,10 @@ foreach ($k in 1..3) {
 }
 $c = Check 'placement after 6 theme switches' 'WPS g' 20
 EndPhase
+}
 
 # ---------------------------------------------------------------- 12. an app that stops responding
+if (Want @('hung-app')) {
 Phase 'hung-app'
 $farmH = Farm hang @('-Seconds', 30)
 $hh = [IntPtr]::Zero; $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -349,10 +432,15 @@ else {
 Start-Sleep 3
 $c = Check 'placement after the hung app recovered and closed' 'WPS ' 15
 EndPhase
+}
 
 # ---------------------------------------------------------------- 13. Explorer restart
+if (Want @('explorer-restart')) {
 Phase 'explorer-restart'
-$trayBefore = [S]::TrayIconExists($script:wpid)
+TrayPromote; Start-Sleep 3
+$names = TrayNames
+Info "tray buttons before: $($names -join ' | ')"
+$trayBefore = [bool]($names | Where-Object { $_ -like 'WinPin*' })
 Note 'trayIconBefore' $trayBefore
 Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
 $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -362,15 +450,27 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 while ([H]::WindowsOfClass('Shell_TrayWnd').Count -eq 0 -and $sw.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 250 }
 Start-Sleep 8
 Note 'winpinAlive' (Alive)
-$trayAfter = [S]::TrayIconExists($script:wpid)
+TrayPromote; Start-Sleep 3
+$names = TrayNames
+Info "tray buttons after: $($names -join ' | ')"
+$trayAfter = [bool]($names | Where-Object { $_ -like 'WinPin*' })
 Note 'trayIconAfter' $trayAfter
-if ($trayBefore -and -not $trayAfter) { Fail 'the tray icon did not come back after Explorer restarted' }
+if ($trayBefore -and -not $trayAfter) {
+    Fail 'the tray icon did not come back after Explorer restarted'
+    # Positive control: a freshly started WinPin must show its icon on the new taskbar.
+    Stop-Process -Id $script:wpid -Force; Start-Sleep 1
+    $proc = Start-Process -FilePath $Exe -PassThru; $script:wpid = $proc.Id; Start-Sleep 6; TrayPromote; Start-Sleep 3
+    Note 'trayIconAfterFreshStart' ([bool](TrayNames | Where-Object { $_ -like 'WinPin*' }))
+}
+if (-not $trayBefore) { Info 'could not see the tray icon before the restart, so this check is inconclusive' }
 foreach ($h in Grid) { [void][S]::ShowWindow($h, 9) }
 $c = Check 'placement after Explorer restart' 'WPS g' 20
 Shot '60-after-explorer-restart'
 EndPhase
+}
 
 # ---------------------------------------------------------------- 14. soak: random use
+if (Want @('soak')) {
 Phase 'soak'
 $appProcs = New-Object System.Collections.ArrayList
 $counts = [ordered]@{ activate = 0; move = 0; resize = 0; minimize = 0; restore = 0; maximize = 0; pin = 0; pinFailed = 0; appOpen = 0; appClose = 0 }
@@ -426,8 +526,10 @@ foreach ($h in Grid) { if ([S]::IsTopmost($h)) { [void](TogglePin $h) } }
 $c = Check 'placement after the soak' 'WPS g' 20
 Shot '70-after-soak'
 EndPhase
+}
 
 # ---------------------------------------------------------------- 15. teardown and leaks
+if (Want @('teardown', 'idle-end')) {
 Phase 'teardown'
 CloseAll 'WPS '
 $farm.WaitForExit(30000) | Out-Null
@@ -442,6 +544,8 @@ EndPhase
 Phase 'idle-end'
 Start-Sleep 30
 EndPhase
+}
+
 }
 catch { Log "ERROR: $_ $($_.ScriptStackTrace)"; if ($script:cur) { Fail "script error: $_" } }
 finally {
