@@ -14,13 +14,18 @@ tested, and stays out of the way when it should.
   corrected when they disagree (fixes the pin landing on Firefox's maximize button).
 - In apps that put their own buttons beside the caption buttons (VS Code's layout toggles,
   Firefox's tab list) the pin moves left to the nearest empty stretch of title bar instead of
-  covering one of them (using the app's own hit-testing to tell the two apart).
+  covering one of them (using the app's own hit-testing and its UI Automation controls to tell
+  the two apart, re-checked 1 s and 3 s after the window appears or changes size, since such
+  title bars finish laying out a moment later).
 - Close-only dialogs and tool windows get the pin right beside their (narrower) close button
   instead of a guessed position.
 - The pin hides while a window is full-screen (browser F11, video players) or has dropped its
   title bar, and comes back afterwards.
 - A window that opens maximized while another app is maximized now gets its pin (it was
   mistaken for a duplicate).
+- Windows that are shown while cloaked and only uncloaked once painted (Firefox at startup,
+  Store apps, windows on another virtual desktop) now get their pin when they appear; they
+  could previously be skipped until they were next activated.
 
 **Look**
 - Glyph sized to the native minimize / maximize / close glyphs (it was about twice as big and

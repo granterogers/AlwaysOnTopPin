@@ -151,6 +151,8 @@ foreach ($s in $scenarios) {
         if (-not [H]::IsForeground($h)) { [H]::Activate($h); Settle }
         $r.foreground = [H]::IsForeground($h)
         [H]::MoveMouse(10, $screen.Height - 300); Settle
+        # WinPin re-checks a window's layout 1 s and 3 s after it appears or changes size.
+        Start-Sleep -Milliseconds 2500
 
         $r.normal = Measure-Pin $h 'normal'
         $r.UiaButtons = [H]::UiaButtons($h, 80, 400)
@@ -158,6 +160,18 @@ foreach ($s in $scenarios) {
         TitleShot $h "$Out\$name-a-unpinned.png"
 
         $pin = [H]::PinFor($h)
+        if ($pin.Right -le 0) {
+            # Distinguish "slow to appear" from "never appears".
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($pin.Right -le 0 -and $sw.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 250; $pin = [H]::PinFor($h) }
+            if ($pin.Right -gt 0) {
+                $r.notes += "pin appeared late (+$($sw.ElapsedMilliseconds) ms)"
+                $r.normal = Measure-Pin $h 'normal'
+                TitleShot $h "$Out\$name-a-unpinned.png"
+            } else {
+                Log "no pin. Visible windows:`n$([H]::ListTopLevel())"
+            }
+        }
         if ($pin.Right -le 0) { $r.notes += 'no pin overlay found' }
         else {
             $c = Center $pin
@@ -188,7 +202,7 @@ foreach ($s in $scenarios) {
             $r.inactive = Measure-Pin $h 'inactive'
 
             # Maximized.
-            [H]::Activate($h); [H]::ShowWindow($h, 3) | Out-Null; Start-Sleep 1; Settle
+            [H]::Activate($h); [H]::ShowWindow($h, 3) | Out-Null; Start-Sleep 1; Settle; Start-Sleep -Milliseconds 2500
             $r.maximized = Measure-Pin $h 'maximized'
             $r.probeMax = Probe $h "$Out\$name-probe-max.txt"
             TitleShot $h "$Out\$name-g-maximized.png"

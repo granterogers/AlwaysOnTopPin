@@ -29,6 +29,8 @@ void WindowTracker::Start() {
                                       &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
     m_hookForeground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                         &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
+    m_hookCloak = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
+                                   &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
 
     RescanAll();
 }
@@ -38,6 +40,7 @@ void WindowTracker::Stop() {
     if (m_hookMinimize) { UnhookWinEvent(m_hookMinimize); m_hookMinimize = nullptr; }
     if (m_hookLocation) { UnhookWinEvent(m_hookLocation); m_hookLocation = nullptr; }
     if (m_hookForeground) { UnhookWinEvent(m_hookForeground); m_hookForeground = nullptr; }
+    if (m_hookCloak) { UnhookWinEvent(m_hookCloak); m_hookCloak = nullptr; }
 
     m_tracked.clear();
     m_overlayHwnds.clear();
@@ -150,7 +153,15 @@ void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idCh
         case EVENT_OBJECT_CREATE:
         case EVENT_OBJECT_SHOW:
         case EVENT_SYSTEM_MINIMIZEEND:
+        case EVENT_OBJECT_UNCLOAKED:
+            // Some windows (Firefox, UWP apps, windows on another virtual desktop) are shown
+            // while cloaked and only uncloaked once they have painted, so they are ineligible
+            // when shown and need another look when they actually appear.
             ConsiderWindow(hwnd);
+            break;
+
+        case EVENT_OBJECT_CLOAKED:
+            if (m_tracked.count(hwnd) && m_tracked[hwnd].visible) RepositionOverlay(hwnd); // hides it
             break;
 
         case EVENT_SYSTEM_FOREGROUND:

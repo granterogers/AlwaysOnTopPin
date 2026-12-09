@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 struct PinPosition {
     RECT rect{0, 0, 0, 0}; // full button-cell rect, same size as the minimize button's own
@@ -39,15 +40,19 @@ private:
         bool zoomed = false;
         bool fromUia = false; // found via UIA / hit-testing rather than estimated
         ULONGLONG queriedAt = 0;
+        int settleStep = 0;   // settle re-checks done since the window appeared or changed layout
     };
 
+    // controls (optional): bounds of the app's own interactive elements seen in the strip.
     bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
-                            std::wstring* trace = nullptr);
+                            std::vector<RECT>* controls, std::wstring* trace = nullptr);
     // UIA, checked (and if needed corrected) by hit-testing; false if neither finds the buttons.
     // reportsButtons: the window answers WM_NCHITTEST with caption-button codes, so its
     // hit-testing can also tell empty title bar (HTCAPTION) from its own controls (HTCLIENT).
+    // controls: the app's own title-bar controls according to UIA (empty when UIA's bounds
+    // for this window can't be trusted).
     bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
-                    std::wstring* trace = nullptr);
+                    std::vector<RECT>& controls, std::wstring* trace = nullptr);
     RECT GeometricMinimize(HWND target, const RECT& frame, UINT dpi);
 
     void* m_uia = nullptr;          // IUIAutomation*

@@ -67,6 +67,7 @@ private:
     HWINEVENTHOOK m_hookMinimize = nullptr;
     HWINEVENTHOOK m_hookLocation = nullptr;
     HWINEVENTHOOK m_hookForeground = nullptr;
+    HWINEVENTHOOK m_hookCloak = nullptr;
 
     HWND m_foreground = nullptr;
     bool m_enabled = true;

@@ -93,7 +93,7 @@ runs on a clean machine.
   standard 46 px caption-button layout, which can be a few pixels off for non-standard bars.
 - **Apps with their own buttons beside the caption buttons** (VS Code, Firefox) get the pin
   moved left to the nearest empty stretch of title bar — when the app reports which parts of its
-  title bar are buttons. If there is no room within a few cells, the pin stays next to minimize
+  title bar are buttons (through hit-testing and UI Automation). If there is no room within a few cells, the pin stays next to minimize
   and covers the nearest app button (exclude the app if that matters).
 - **Elevated targets** need WinPin to run elevated too.
 - **Exclusive full-screen** apps and games are intentionally not decorated.

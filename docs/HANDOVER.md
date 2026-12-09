@@ -53,10 +53,16 @@ The pin cell sits immediately left of minimize (or of close, for close-only wind
 layout (rightmost run of equal cells), then checked with `WM_NCHITTEST` and corrected from the
 window's own hit-testing if it disagrees; geometric estimate as last resort. The result is cached
 relative to the frame's top-right and re-queried on size/DPI/maximize change (throttled to
-300 ms while resizing), every 10 s (2 s while on the geometric fallback), never for hung apps.
-When the window reports its caption buttons through hit-testing, the cell is slid left (at most
-5 cells) to the nearest stretch that answers `HTCAPTION`, so it never covers an app's own
-title-bar control (VS Code's layout toggles, Firefox's tab list answer `HTCLIENT`).
+300 ms while resizing), again 1 s and 3 s after the window appears or changes layout (custom
+title bars finish laying out late), then every 10 s (2 s while on the geometric fallback), never
+for hung apps. When the window reports its caption buttons through hit-testing, the cell is slid
+left (at most 5 cells) to the nearest stretch that answers `HTCAPTION` and overlaps no
+interactive UIA element the corner walk saw (the walk covers 9 cells for this), so it never
+covers an app's own title-bar control (VS Code's layout toggles, Firefox's tab list answer
+`HTCLIENT`; VS Code's hit-testing is briefly stale after a resize, hence the UIA check). UIA
+controls are ignored when hit-testing had to override UIA's minimize (Firefox: its bounds are
+wrong). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
+Firefox / Store apps are shown cloaked and uncloaked later.
 Each pin and border is stacked directly above its target (`ZOrder`), re-asserted on reposition
 and on every foreground change. Pin state follows the window's real `WS_EX_TOPMOST` bit.
 

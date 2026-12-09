@@ -21,8 +21,34 @@ constexpr ULONGLONG kRetryFallbackMs = 2000;
 // While a window is being resized, re-query at most this often (the cached top-right-anchored
 // offsets stay correct during a resize, so the pin keeps tracking in between).
 constexpr ULONGLONG kResizeRequeryMs = 300;
+// After a window appears or changes layout, look again this long after the change: custom
+// title bars (Electron, Chromium) lay out their own controls and drag regions a moment later.
+constexpr ULONGLONG kSettleMs[] = {1000, 3000};
+constexpr int kSettleSteps = 2;
 // Upper bound on UIA elements visited per lookup.
-constexpr int kVisitBudget = 300;
+constexpr int kVisitBudget = 400;
+// Width of the top-right strip the UIA walk covers, in caption-button cells: the caption
+// buttons themselves plus room for the pin to slide a few cells left of them.
+constexpr int kStripCells = 9;
+// How far the pin may slide left off an app's own title-bar controls, in cells.
+constexpr int kMaxShiftCells = 5;
+
+bool IsInteractiveControl(CONTROLTYPEID type) {
+    switch (type) {
+    case UIA_ButtonControlTypeId:
+    case UIA_SplitButtonControlTypeId:
+    case UIA_MenuItemControlTypeId:
+    case UIA_HyperlinkControlTypeId:
+    case UIA_CheckBoxControlTypeId:
+    case UIA_RadioButtonControlTypeId:
+    case UIA_ComboBoxControlTypeId:
+    case UIA_EditControlTypeId:
+    case UIA_TabItemControlTypeId:
+        return true;
+    default:
+        return false;
+    }
+}
 
 struct Candidate {
     RECT r;
@@ -109,22 +135,43 @@ bool HitTestButton(HWND target, const RECT& frame, UINT dpi, int code, RECT& out
 
 // Custom title bars put their own controls next to the caption buttons (VS Code's layout
 // toggles, Firefox's tab list). Such apps answer HTCLIENT over those controls and HTCAPTION
-// over empty title bar. Slide the pin cell left to the nearest stretch of empty title bar,
-// at most a few cells, so it never sits on top of one of the app's own buttons.
+// over empty title bar, and usually expose the controls through UIA as well. Slide the pin
+// cell left to the nearest stretch of title bar that is empty by both accounts, at most a few
+// cells, so it never sits on top of one of the app's own buttons.
 // Returns how far the cell moved (0 if it was already clear or nothing clear was found).
-int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi) {
+int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vector<RECT>& controls) {
     const int w = cell.right - cell.left;
     const int y = (cell.top + cell.bottom) / 2;
-    const int maxShift = dpi::Scale(46 * 5, dpi);
+    const int maxShift = dpi::Scale(46 * kMaxShiftCells, dpi);
     const int xMin = cell.left - maxShift;
+
+    // App controls sharing the pin's row and lying left of the caption buttons.
+    const int slack = dpi::Scale(4, dpi);
+    std::vector<RECT> blockers;
+    for (const RECT& c : controls) {
+        if (c.left >= cell.right - dpi::Scale(2, dpi)) continue; // the caption buttons themselves
+        if (c.top >= cell.bottom - slack || c.bottom <= cell.top + slack) continue;
+        if (c.right <= xMin) continue;
+        blockers.push_back(c);
+    }
+    auto blocked = [&](int x) {
+        for (const RECT& c : blockers) {
+            if (x >= c.left && x < c.right) return true;
+        }
+        return false;
+    };
 
     // Codes from cell.right-1 leftwards; true where the title bar is empty (draggable).
     std::vector<char> free;
     free.reserve(static_cast<size_t>(cell.right - xMin));
     for (int x = cell.right - 1; x >= xMin; --x) {
-        int ht = HitTest(target, x, y);
-        if (ht == -1) return 0;
-        free.push_back(ht == HTCAPTION ? 1 : 0);
+        bool isFree = false;
+        if (!blocked(x)) {
+            int ht = HitTest(target, x, y);
+            if (ht == -1) return 0;
+            isFree = ht == HTCAPTION;
+        }
+        free.push_back(isFree ? 1 : 0);
         if (x == cell.left && free.size() == static_cast<size_t>(w)) {
             bool allFree = true;
             for (char f : free) allFree = allFree && f;
@@ -189,15 +236,15 @@ void ButtonLocator::Forget(HWND target) {
 }
 
 bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
-                                       std::wstring* trace) {
+                                       std::vector<RECT>* controls, std::wstring* trace) {
     auto* uia = reinterpret_cast<IUIAutomation*>(m_uia);
     auto* cr = reinterpret_cast<IUIAutomationCacheRequest*>(m_cacheRequest);
     auto* walker = reinterpret_cast<IUIAutomationTreeWalker*>(m_walker);
     if (!uia || !cr || !walker) return false;
 
-    // Only the top-right corner matters: room for close/maximize/minimize plus a couple of
-    // cells, and a bit more than the tallest caption.
-    RECT strip{frame.right - dpi::Scale(46 * 5, dpi), frame.top - dpi::Scale(4, dpi),
+    // Only the top-right corner matters: room for close/maximize/minimize plus the cells the
+    // pin may slide across, and a bit more than the tallest caption.
+    RECT strip{frame.right - dpi::Scale(46 * kStripCells, dpi), frame.top - dpi::Scale(4, dpi),
                frame.right + dpi::Scale(4, dpi), frame.top + dpi::Scale(64, dpi)};
 
     IUIAutomationElement* root = nullptr;
@@ -215,6 +262,7 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
         const RECT& frame;
         UINT dpi;
         std::vector<Candidate>& out;
+        std::vector<RECT>* controls;
         int& budget;
         std::wstring* trace;
 
@@ -264,6 +312,9 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
                 CONTROLTYPEID type = 0;
                 child->get_CachedControlType(&type);
                 if (!empty && Intersects(r, strip)) {
+                    if (controls && IsInteractiveControl(type) && r.bottom - r.top <= dpi::Scale(64, dpi)) {
+                        controls->push_back(r);
+                    }
                     if (type == UIA_ButtonControlTypeId) {
                         size_t before = out.size();
                         Consider(child, r);
@@ -284,7 +335,7 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
             }
             if (child) child->Release();
         }
-    } w{walker, cr, strip, frame, dpi, candidates, budget, trace};
+    } w{walker, cr, strip, frame, dpi, candidates, controls, budget, trace};
 
     w.Walk(root, 0);
     root->Release();
@@ -326,10 +377,12 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
 }
 
 bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
-                               std::wstring* trace) {
+                               std::vector<RECT>& controls, std::wstring* trace) {
     reportsButtons = false;
+    controls.clear();
     RECT uiaRect{};
-    bool uiaOk = FindMinimizeViaUia(target, frame, dpi, uiaRect, trace);
+    bool uiaOk = FindMinimizeViaUia(target, frame, dpi, uiaRect, &controls, trace);
+    if (!uiaOk) controls.clear();
     bool hitTestable = CanHitTest(target);
 
     if (uiaOk) {
@@ -356,6 +409,7 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
         reportsButtons = hitMin;
         if (hitMin && (hit.right <= uiaRect.left || hit.left >= uiaRect.right)) {
             if (trace) *trace += L"hit-test overrides uia (minimize)\n";
+            controls.clear(); // UIA's bounds for this window can't be trusted
             outMin = hit;
             return true;
         }
@@ -422,22 +476,35 @@ PinPosition ButtonLocator::Locate(HWND target) {
         ULONGLONG age = now - c.queriedAt;
         bool layoutChanged = c.dpi != dpiValue || c.zoomed != zoomed;
         bool resized = c.frameW != frameW || c.frameH != frameH;
-        query = layoutChanged || (resized && age >= kResizeRequeryMs) ||
+        bool settling = c.settleStep < kSettleSteps && age >= kSettleMs[c.settleStep];
+        query = layoutChanged || (resized && age >= kResizeRequeryMs) || settling ||
                 age >= (c.fromUia ? kRevalidateMs : kRetryFallbackMs);
     }
     // Never block on a hung app: UIA would wait for it. Keep the last known layout.
     if (query && it != m_cache.end() && IsHungAppWindow(target)) query = false;
 
     if (query) {
+        // A new window or a layout change starts the settle re-checks over; otherwise this is
+        // the next settle step (or a plain revalidation once they are done).
+        int settleStep = 0;
+        if (it != m_cache.end()) {
+            const Cached& prev = it->second;
+            bool changed = prev.dpi != dpiValue || prev.zoomed != zoomed || prev.frameW != frameW ||
+                           prev.frameH != frameH;
+            settleStep = changed ? 0 : std::min(prev.settleStep + 1, kSettleSteps);
+        }
+
         RECT minRect{};
         bool reportsButtons = false;
-        bool found = !IsHungAppWindow(target) && FindButton(target, frame, dpiValue, minRect, reportsButtons);
+        std::vector<RECT> controls;
+        bool found = !IsHungAppWindow(target) &&
+                     FindButton(target, frame, dpiValue, minRect, reportsButtons, controls);
         if (!found) minRect = GeometricMinimize(target, frame, dpiValue);
         bool fromUia = found;
         LONG shift = 0;
         if (reportsButtons) {
             RECT cell{2 * minRect.left - minRect.right, minRect.top, minRect.left, minRect.bottom};
-            shift = ShiftOffAppControls(target, cell, dpiValue);
+            shift = ShiftOffAppControls(target, cell, dpiValue, controls);
         }
 
         // The pin is a real button cell: same size as minimize, immediately to its left with
@@ -454,6 +521,7 @@ PinPosition ButtonLocator::Locate(HWND target) {
         c.zoomed = zoomed;
         c.fromUia = fromUia;
         c.queriedAt = now;
+        c.settleStep = settleStep;
         it = m_cache.insert_or_assign(target, c).first;
     }
 
@@ -476,7 +544,8 @@ std::wstring ButtonLocator::Describe(HWND target) {
     out += head;
     RECT minRect{};
     bool reportsButtons = false;
-    bool ok = FindButton(target, frame, dpiValue, minRect, reportsButtons, &out);
+    std::vector<RECT> controls;
+    bool ok = FindButton(target, frame, dpiValue, minRect, reportsButtons, controls, &out);
     if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
     swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
