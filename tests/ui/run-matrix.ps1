@@ -166,6 +166,7 @@ foreach ($s in $scenarios) {
             while ($pin.Right -le 0 -and $sw.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 250; $pin = [H]::PinFor($h) }
             if ($pin.Right -gt 0) {
                 $r.notes += "pin appeared late (+$($sw.ElapsedMilliseconds) ms)"
+                Log "pin appeared late. Visible windows:`n$([H]::ListTopLevel())"
                 $r.normal = Measure-Pin $h 'normal'
                 TitleShot $h "$Out\$name-a-unpinned.png"
             } else {

@@ -22,7 +22,7 @@ tested, and stays out of the way when it should.
 - The pin hides while a window is full-screen (browser F11, video players) or has dropped its
   title bar, and comes back afterwards.
 - A window that opens maximized while another app is maximized now gets its pin (it was
-  mistaken for a duplicate).
+  mistaken for a duplicate); minimized windows are likewise never treated as duplicates.
 - Windows that are shown while cloaked and only uncloaked once painted (Firefox at startup,
   Store apps, windows on another virtual desktop) now get their pin when they appear; they
   could previously be skipped until they were next activated.

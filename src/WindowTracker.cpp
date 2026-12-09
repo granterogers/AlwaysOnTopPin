@@ -107,9 +107,11 @@ bool WindowTracker::IsDuplicateOfTracked(HWND hwnd) const {
     // with the exact same bounds as the one the user actually sees, which would otherwise
     // earn its own, visually overlapping pin. Treat near-identical bounds within the same
     // process as one window — but never two maximized windows, which legitimately share
-    // the same bounds (two maximized apps, or two maximized browser windows).
+    // the same bounds (two maximized apps, or two maximized browser windows), and never a
+    // minimized one: minimized windows all share the same parking bounds, and one process
+    // can host many top-level windows (Windows Terminal), so bounds say nothing there.
     RECT r{};
-    if (!GetWindowRect(hwnd, &r)) return false;
+    if (IsIconic(hwnd) || !GetWindowRect(hwnd, &r)) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     bool zoomed = IsZoomed(hwnd) != FALSE;
@@ -119,6 +121,7 @@ bool WindowTracker::IsDuplicateOfTracked(HWND hwnd) const {
         GetWindowThreadProcessId(trackedHwnd, &trackedPid);
         if (trackedPid != pid) continue;
         if (zoomed && IsZoomed(trackedHwnd)) continue;
+        if (IsIconic(trackedHwnd)) continue;
         RECT tr{};
         if (!GetWindowRect(trackedHwnd, &tr)) continue;
         if (std::abs(r.left - tr.left) <= 2 && std::abs(r.top - tr.top) <= 2 &&
