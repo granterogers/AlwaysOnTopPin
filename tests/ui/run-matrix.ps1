@@ -45,6 +45,7 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Log "Primary screen $($screen.Width)x$($screen.Height), DPI $([H]::PrimaryDpi())"
 $os = Get-CimInstance Win32_OperatingSystem
 Log "OS: $($os.Caption) $($os.Version)"
+Log ("Icon fonts: Segoe Fluent Icons={0}, Segoe MDL2 Assets={1}" -f (Test-Path "$env:WINDIR\Fonts\SegoeIcons.ttf"), (Test-Path "$env:WINDIR\Fonts\segmdl2.ttf"))
 
 # ---------------------------------------------------------------- theme
 $pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
