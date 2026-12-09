@@ -1,5 +1,48 @@
 # Changelog
 
+## v1.1.0 (unreleased)
+
+Production polish: the pin now looks and behaves like a native caption button, in every app
+tested, and stays out of the way when it should.
+
+**Placement**
+- Pins and the pinned border are stacked directly above their own window instead of being
+  always-on-top, so a window covering another also covers its pin (pins no longer float over
+  other apps).
+- Caption buttons are found by layout, not by the English name "Minimize", so non-English
+  Windows works; UI Automation results are checked against the window's own hit-testing and
+  corrected when they disagree (fixes the pin landing on Firefox's maximize button).
+- Close-only dialogs and tool windows get the pin right beside their (narrower) close button
+  instead of a guessed position.
+- The pin hides while a window is full-screen (browser F11, video players) or has dropped its
+  title bar, and comes back afterwards.
+- A window that opens maximized while another app is maximized now gets its pin (it was
+  mistaken for a duplicate).
+
+**Look**
+- Glyph sized to the native minimize / maximize / close glyphs (it was about twice as big and
+  clipped on maximized windows).
+- Full-cell hover and pressed fills measured from the native Windows 10 / 11 buttons; press
+  and release behave like a real button; "Pin on top" / "Unpin" tooltip.
+- Unpinned glyph dims when its window is inactive, like the native glyphs.
+- Pinned blue uses the Windows 11 light-accent tint on dark title bars for contrast.
+- The pinned border follows Windows 11's rounded corners and is drawn inside maximized windows
+  (it was off-screen).
+- The pin follows the window's real always-on-top state, including when an app sets it itself.
+
+**Efficiency**
+- Caption-button positions are cached per window; moving a window costs no UI Automation calls,
+  and lookups walk only the title bar's corner (never browser page content). Hung apps are
+  never queried. Idle CPU went from ~4 % of a core to ~0.
+- Unchanged pins and borders are no longer repainted twice a second.
+
+**Testing**
+- `tests/ui`: a cross-app UI matrix (Notepad, Explorer, Regedit, Task Manager, console,
+  Edge, Chrome, Firefox, VS Code, Windows Terminal, WinForms/WPF variants, dialogs, tool
+  windows; normal / hover / pinned / inactive / maximized; overlap, full-screen,
+  minimize/restore, two maximized windows, idle CPU) run on throwaway GitHub-hosted Windows
+  VMs by `.github/workflows/ui-matrix.yml` at 100 % and 125 %, with a v1.0.0 baseline.
+
 ## v1.0.0
 
 First release.

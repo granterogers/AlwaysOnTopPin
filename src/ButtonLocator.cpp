@@ -308,15 +308,20 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
             outMin = uiaRect;
             return true;
         }
+        // Only override when the two don't overlap at all. Standard DWM-drawn frames answer
+        // hit-tests from DefWindowProc's classic metrics, which are narrower and offset from
+        // the buttons DWM actually draws (and UIA reports correctly), so a partial overlap
+        // means UIA is right; no overlap means UIA is reporting something else (Firefox).
         RECT hit{};
-        if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit)) {
+        if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit) &&
+            (hit.right <= uiaRect.left || hit.left >= uiaRect.right)) {
             if (trace) *trace += L"hit-test overrides uia (minimize)\n";
             outMin = hit;
             return true;
         }
-        // No minimize per hit-testing: a close-only window (UIA picked close), or a title bar
-        // that doesn't report its buttons through hit-testing. Either way UIA stands.
-        if (trace) *trace += L"no minimize via hit-test; keeping uia\n";
+        // Hit-testing agrees roughly, finds no minimize (close-only window: UIA picked close),
+        // or the title bar doesn't report its buttons through hit-testing. UIA stands.
+        if (trace) *trace += L"keeping uia\n";
         outMin = uiaRect;
         return true;
     }

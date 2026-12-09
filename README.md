@@ -20,10 +20,13 @@ see at a glance what is floating.
 
 ## Features
 
-- **One click to pin** — a real caption-button-sized cell, edge to edge with minimize,
-  with a hover highlight and a large click target.
-- **Clear state** — white (or dark on light title bars) when unpinned, blue when pinned,
-  plus a thin blue border around pinned windows.
+- **Looks native** — a real caption-button cell, edge to edge with minimize, with the same
+  glyph weight, hover / pressed fills and inactive dimming as the Windows 10/11 buttons, and a
+  tooltip.
+- **Clear state** — black or white (matching the title bar) when unpinned, blue when pinned,
+  plus a thin blue border around pinned windows that follows Windows 11's rounded corners.
+- **Stays with its window** — a pin is covered by whatever covers its window, and hides while
+  the window is full-screen.
 - **Works everywhere top-level windows have a title bar** — tracked with `SetWinEventHook`,
   so new, moved, minimized and closed windows are handled live, with a 500 ms resync as a
   safety net.
@@ -85,13 +88,13 @@ runs on a clean machine.
 
 ## Known limitations
 
-- **Custom title bars** (some Electron/Chromium/WinUI apps, e.g. modern Notepad) don't expose
-  their caption buttons to UI Automation. WinPin then places the pin geometrically from the
+- **Custom title bars**: WinPin finds caption buttons through UI Automation, checked against
+  the window's own hit-testing. A title bar that exposes neither gets the pin placed from the
   standard 46 px caption-button layout, which can be a few pixels off for non-standard bars.
+- **A pin covers what is left of minimize**: apps that put their own buttons right beside the
+  caption buttons will have the nearest one under the pin (exclude the app if that matters).
 - **Elevated targets** need WinPin to run elevated too.
 - **Exclusive full-screen** apps and games are intentionally not decorated.
-- **Other always-on-top windows**: WinPin keeps its own overlay on top but does not arbitrate
-  between unrelated topmost windows, so a pin may occasionally sit beneath one.
 - **Pin state is not persisted** across restarts (a window handle from a previous session is
   meaningless); only the exclusion list persists.
 - **Icon font dependency**: the glyph comes from *Segoe Fluent Icons* (Windows 11) or *Segoe MDL2
@@ -102,14 +105,22 @@ runs on a clean machine.
 | Component | Role |
 | --- | --- |
 | `WindowTracker` | `SetWinEventHook` discovery/lifecycle tracking of eligible windows, de-duplication of twin HWNDs, 500 ms resync timer |
-| `ButtonLocator` | UI Automation lookup of the minimize button, falling back to DPI-aware geometry from DWM frame bounds |
-| `PinOverlay` | Per-window layered (`WS_EX_LAYERED \| WS_EX_NOACTIVATE`) topmost popup painted with GDI+ via `UpdateLayeredWindow`; picks dark/light ink from the title-bar colour underneath |
+| `ButtonLocator` | Pruned UI Automation walk of the title bar's top-right corner, minimize identified by layout and verified with `WM_NCHITTEST`, cached per window; DPI-aware geometric fallback |
+| `PinOverlay` | Per-window layered (`WS_EX_LAYERED \| WS_EX_NOACTIVATE`) popup painted with GDI+ via `UpdateLayeredWindow`; native-matched hover/pressed/inactive looks; picks dark/light ink from the title-bar colour underneath |
+| `ZOrder` | Keeps each pin and border directly above its own window in z-order |
 | `BorderOverlay` | Click-through layered ring drawn on the window's visible DWM frame when pinned |
 | `PinGlyph` | Pin / pinned glyph from the system icon font, centred on its true ink bounds; shared with the tray icon |
 | `TopmostToggle` | `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)`, distinguishing UIPI failures from others |
 | `TrayIcon`, `Config`, `dpi_utils` | Tray menu, exclusion list + startup registry toggle, DPI helpers |
 
 For design rationale, gotchas and the roadmap, see [docs/HANDOVER.md](docs/HANDOVER.md).
+
+## Testing
+
+`tests/ui/run-matrix.ps1` drives real apps, clicks the pin and measures it against the native
+caption buttons, writing a report and screenshots. It moves the mouse and opens/closes apps, so
+run it only in a throwaway session (Windows Sandbox or a VM); the **UI matrix** workflow runs it
+on GitHub-hosted Windows VMs at 100 % and 125 %.
 
 ## Contributing
 
