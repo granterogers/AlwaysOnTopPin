@@ -97,6 +97,24 @@ public static class H {
     // Undocumented SPI_SETLOGICALDPIOVERRIDE: relative step from the recommended scale (what the
     // Settings app uses; applies live without a sign-out).
     public static bool SetScaleStep(int step) { return SystemParametersInfo(0x009F, step, IntPtr.Zero, 1); }
+
+    // ---------- themes ----------
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+    static extern IntPtr SendMessageTimeoutStr(IntPtr h, uint msg, IntPtr w, string l, uint flags, uint timeout, out IntPtr result);
+    // WM_SETTINGCHANGE to every top-level window, e.g. "ImmersiveColorSet" after a theme change.
+    public static void BroadcastSettingChange(string area) {
+        IntPtr r; SendMessageTimeoutStr((IntPtr)0xFFFF, 0x001A, IntPtr.Zero, area, 0x0002, 5000, out r);
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct HIGHCONTRAST { public int cbSize; public int dwFlags; public string lpszDefaultScheme; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")]
+    static extern bool SpiHighContrast(uint action, uint size, ref HIGHCONTRAST hc, uint ini);
+    // SPI_SETHIGHCONTRAST with HCF_HIGHCONTRASTON, e.g. scheme "High Contrast Black".
+    public static bool SetHighContrast(bool on, string scheme) {
+        var hc = new HIGHCONTRAST(); hc.cbSize = Marshal.SizeOf(typeof(HIGHCONTRAST));
+        hc.dwFlags = on ? 1 : 0; hc.lpszDefaultScheme = scheme;
+        return SpiHighContrast(0x0043, (uint)hc.cbSize, ref hc, 3);
+    }
     public static uint PrimaryDpi() {
         var p = new POINT(); var mon = MonitorFromPoint(p, 1); uint x, y; GetDpiForMonitor(mon, 0, out x, out y); return x;
     }

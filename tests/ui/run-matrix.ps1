@@ -10,7 +10,9 @@ param(
     [Parameter(Mandatory)] [string]$Out,
     [int]$ScaleStep = 0,          # 0 = 100% on the CI VM; 1 = 125%; 2 = 150%
     [string]$Only = '',           # optional regex over scenario names
-    [string]$Probe = ''           # optional WinPinProbe.exe: dumps what WinPin's locator sees
+    [string]$Probe = '',          # optional WinPinProbe.exe: dumps what WinPin's locator sees
+    [ValidateSet('light', 'dark', 'accent', 'contrast')]
+    [string]$Theme = 'light'      # Windows appearance to test under (applied before anything starts)
 )
 
 $ErrorActionPreference = 'Continue'
@@ -43,6 +45,35 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Log "Primary screen $($screen.Width)x$($screen.Height), DPI $([H]::PrimaryDpi())"
 $os = Get-CimInstance Win32_OperatingSystem
 Log "OS: $($os.Caption) $($os.Version)"
+
+# ---------------------------------------------------------------- theme
+$pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$dwmKey = 'HKCU:\Software\Microsoft\Windows\DWM'
+foreach ($k in $pers, $dwmKey) { if (-not (Test-Path $k)) { New-Item -Path $k | Out-Null } }
+switch ($Theme) {
+    'dark' {
+        # System + apps dark mode (Explorer, browsers and Win11 title bars follow it).
+        Set-ItemProperty $pers -Name AppsUseLightTheme -Value 0 -Type DWord
+        Set-ItemProperty $pers -Name SystemUsesLightTheme -Value 0 -Type DWord
+    }
+    'accent' {
+        # "Show accent colour on title bars and window borders", with a strong accent (ABGR).
+        Set-ItemProperty $dwmKey -Name ColorPrevalence -Value 1 -Type DWord
+        # The default Windows blue (#0078D4): the hardest case for the blue pinned glyph.
+        Set-ItemProperty $dwmKey -Name AccentColor -Value ([int32]-2852864) -Type DWord            # ABGR 0xFFD47800
+        Set-ItemProperty $dwmKey -Name ColorizationColor -Value ([int32]-1006602028) -Type DWord      # ARGB 0xC40078D4
+        Set-ItemProperty $dwmKey -Name ColorizationAfterglow -Value ([int32]-1006602028) -Type DWord
+    }
+    'contrast' {
+        Log "SetHighContrast -> $([H]::SetHighContrast($true, 'High Contrast Black'))"
+    }
+}
+if ($Theme -ne 'light') {
+    [H]::BroadcastSettingChange('ImmersiveColorSet')
+    [H]::BroadcastSettingChange('WindowsThemeElement')
+    Start-Sleep 4
+}
+Log "Theme: $Theme"
 
 Log "Minimized $([H]::ClearDesktop()) pre-existing windows"
 Start-Sleep 1
