@@ -33,7 +33,6 @@ jobs:
     env:
       SOURCE: ${{ inputs.source || 'release' }}
       SOAK: ${{ inputs.soak_minutes || '10' }}
-      ONLY: 'click-diag|click-timing'   # temporary: focused click investigation
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +54,7 @@ jobs:
 
       - name: Run stress test
         shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\stress\run-stress.ps1 -Exe $env:WINPIN_EXE -Out stress-out -ScaleStep ${{ matrix.scale }} -SoakMinutes $env:SOAK -Only "$env:ONLY"
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\stress\run-stress.ps1 -Exe $env:WINPIN_EXE -Out stress-out -ScaleStep ${{ matrix.scale }} -SoakMinutes $env:SOAK
 
       - name: Upload results
         if: always()
