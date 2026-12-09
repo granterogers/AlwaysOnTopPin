@@ -54,6 +54,9 @@ layout (rightmost run of equal cells), then checked with `WM_NCHITTEST` and corr
 window's own hit-testing if it disagrees; geometric estimate as last resort. The result is cached
 relative to the frame's top-right and re-queried on size/DPI/maximize change (throttled to
 300 ms while resizing), every 10 s (2 s while on the geometric fallback), never for hung apps.
+When the window reports its caption buttons through hit-testing, the cell is slid left (at most
+5 cells) to the nearest stretch that answers `HTCAPTION`, so it never covers an app's own
+title-bar control (VS Code's layout toggles, Firefox's tab list answer `HTCLIENT`).
 Each pin and border is stacked directly above its target (`ZOrder`), re-asserted on reposition
 and on every foreground change. Pin state follows the window's real `WS_EX_TOPMOST` bit.
 
@@ -155,8 +158,9 @@ Not verified / known soft spots:
    images lack (modern Notepad, Teams, Office, Settings) and at 150 %/mixed DPI.
 3. Persist pinned windows per exe (optional) and a hotkey toggle for the foreground window.
 4. Code-sign the exe to avoid SmartScreen warnings.
-5. Per-app placement when an app has its own button right beside the caption buttons (the pin
-   covers it today).
+5. Placement when an app's own title-bar buttons leave no empty cell within 5 cells of minimize
+   (the pin then covers the nearest one), and for apps whose hit-testing doesn't distinguish
+   buttons from empty title bar.
 6. Arm64 build and a MSIX/winget package.
 
 ## 9. Environment notes (author's machine)

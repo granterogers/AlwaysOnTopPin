@@ -12,6 +12,9 @@ tested, and stays out of the way when it should.
 - Caption buttons are found by layout, not by the English name "Minimize", so non-English
   Windows works; UI Automation results are checked against the window's own hit-testing and
   corrected when they disagree (fixes the pin landing on Firefox's maximize button).
+- In apps that put their own buttons beside the caption buttons (VS Code's layout toggles,
+  Firefox's tab list) the pin moves left to the nearest empty stretch of title bar instead of
+  covering one of them (using the app's own hit-testing to tell the two apart).
 - Close-only dialogs and tool windows get the pin right beside their (narrower) close button
   instead of a guessed position.
 - The pin hides while a window is full-screen (browser F11, video players) or has dropped its

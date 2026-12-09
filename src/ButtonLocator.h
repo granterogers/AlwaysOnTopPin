@@ -44,7 +44,10 @@ private:
     bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
                             std::wstring* trace = nullptr);
     // UIA, checked (and if needed corrected) by hit-testing; false if neither finds the buttons.
-    bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, std::wstring* trace = nullptr);
+    // reportsButtons: the window answers WM_NCHITTEST with caption-button codes, so its
+    // hit-testing can also tell empty title bar (HTCAPTION) from its own controls (HTCLIENT).
+    bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
+                    std::wstring* trace = nullptr);
     RECT GeometricMinimize(HWND target, const RECT& frame, UINT dpi);
 
     void* m_uia = nullptr;          // IUIAutomation*

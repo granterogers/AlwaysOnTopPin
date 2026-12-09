@@ -107,6 +107,42 @@ bool HitTestButton(HWND target, const RECT& frame, UINT dpi, int code, RECT& out
     return true;
 }
 
+// Custom title bars put their own controls next to the caption buttons (VS Code's layout
+// toggles, Firefox's tab list). Such apps answer HTCLIENT over those controls and HTCAPTION
+// over empty title bar. Slide the pin cell left to the nearest stretch of empty title bar,
+// at most a few cells, so it never sits on top of one of the app's own buttons.
+// Returns how far the cell moved (0 if it was already clear or nothing clear was found).
+int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi) {
+    const int w = cell.right - cell.left;
+    const int y = (cell.top + cell.bottom) / 2;
+    const int maxShift = dpi::Scale(46 * 5, dpi);
+    const int xMin = cell.left - maxShift;
+
+    // Codes from cell.right-1 leftwards; true where the title bar is empty (draggable).
+    std::vector<char> free;
+    free.reserve(static_cast<size_t>(cell.right - xMin));
+    for (int x = cell.right - 1; x >= xMin; --x) {
+        int ht = HitTest(target, x, y);
+        if (ht == -1) return 0;
+        free.push_back(ht == HTCAPTION ? 1 : 0);
+        if (x == cell.left && free.size() == static_cast<size_t>(w)) {
+            bool allFree = true;
+            for (char f : free) allFree = allFree && f;
+            if (allFree) return 0; // default position is clear
+        }
+    }
+    // First (rightmost) run of w consecutive free pixels.
+    int run = 0;
+    for (size_t i = 0; i < free.size(); ++i) {
+        run = free[i] ? run + 1 : 0;
+        if (run >= w) {
+            int newRight = cell.right - static_cast<int>(i) + w - 1;
+            return cell.right - newRight;
+        }
+    }
+    return 0;
+}
+
 RECT VisibleFrame(HWND target) {
     RECT frame{};
     if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
@@ -289,7 +325,9 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
     return true;
 }
 
-bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, std::wstring* trace) {
+bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
+                               std::wstring* trace) {
+    reportsButtons = false;
     RECT uiaRect{};
     bool uiaOk = FindMinimizeViaUia(target, frame, dpi, uiaRect, trace);
     bool hitTestable = CanHitTest(target);
@@ -305,6 +343,7 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
         int ht = HitTest(target, cx, cy);
         if (ht == HTMINBUTTON || ht == -1) {
             if (trace) *trace += L"hit-test confirms uia\n";
+            reportsButtons = ht == HTMINBUTTON;
             outMin = uiaRect;
             return true;
         }
@@ -313,8 +352,9 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
         // the buttons DWM actually draws (and UIA reports correctly), so a partial overlap
         // means UIA is right; no overlap means UIA is reporting something else (Firefox).
         RECT hit{};
-        if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit) &&
-            (hit.right <= uiaRect.left || hit.left >= uiaRect.right)) {
+        bool hitMin = HitTestButton(target, frame, dpi, HTMINBUTTON, hit);
+        reportsButtons = hitMin;
+        if (hitMin && (hit.right <= uiaRect.left || hit.left >= uiaRect.right)) {
             if (trace) *trace += L"hit-test overrides uia (minimize)\n";
             outMin = hit;
             return true;
@@ -332,6 +372,7 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
         if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit) ||
             HitTestButton(target, frame, dpi, HTCLOSE, hit)) {
             if (trace) *trace += L"hit-test only\n";
+            reportsButtons = true;
             outMin = hit;
             return true;
         }
@@ -389,15 +430,21 @@ PinPosition ButtonLocator::Locate(HWND target) {
 
     if (query) {
         RECT minRect{};
-        bool found = !IsHungAppWindow(target) && FindButton(target, frame, dpiValue, minRect);
+        bool reportsButtons = false;
+        bool found = !IsHungAppWindow(target) && FindButton(target, frame, dpiValue, minRect, reportsButtons);
         if (!found) minRect = GeometricMinimize(target, frame, dpiValue);
         bool fromUia = found;
+        LONG shift = 0;
+        if (reportsButtons) {
+            RECT cell{2 * minRect.left - minRect.right, minRect.top, minRect.left, minRect.bottom};
+            shift = ShiftOffAppControls(target, cell, dpiValue);
+        }
 
         // The pin is a real button cell: same size as minimize, immediately to its left with
         // no gap, exactly like the native caption buttons sit against each other.
         LONG cellW = minRect.right - minRect.left;
         Cached c;
-        c.fromRightR = frame.right - minRect.left;
+        c.fromRightR = frame.right - minRect.left + shift;
         c.fromRightL = c.fromRightR + cellW;
         c.fromTopT = minRect.top - frame.top;
         c.fromTopB = minRect.bottom - frame.top;
@@ -428,7 +475,9 @@ std::wstring ButtonLocator::Describe(HWND target) {
                frame.right - frame.left, frame.bottom - frame.top, dpiValue, IsZoomed(target) ? 1 : 0);
     out += head;
     RECT minRect{};
-    bool ok = FindButton(target, frame, dpiValue, minRect, &out);
+    bool reportsButtons = false;
+    bool ok = FindButton(target, frame, dpiValue, minRect, reportsButtons, &out);
+    if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
     swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
     out += head;

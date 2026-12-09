@@ -91,8 +91,10 @@ runs on a clean machine.
 - **Custom title bars**: WinPin finds caption buttons through UI Automation, checked against
   the window's own hit-testing. A title bar that exposes neither gets the pin placed from the
   standard 46 px caption-button layout, which can be a few pixels off for non-standard bars.
-- **A pin covers what is left of minimize**: apps that put their own buttons right beside the
-  caption buttons will have the nearest one under the pin (exclude the app if that matters).
+- **Apps with their own buttons beside the caption buttons** (VS Code, Firefox) get the pin
+  moved left to the nearest empty stretch of title bar — when the app reports which parts of its
+  title bar are buttons. If there is no room within a few cells, the pin stays next to minimize
+  and covers the nearest app button (exclude the app if that matters).
 - **Elevated targets** need WinPin to run elevated too.
 - **Exclusive full-screen** apps and games are intentionally not decorated.
 - **Pin state is not persisted** across restarts (a window handle from a previous session is
