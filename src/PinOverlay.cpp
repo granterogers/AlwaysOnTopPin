@@ -1,13 +1,38 @@
 #include "PinOverlay.h"
 #include "PinGlyph.h"
 #include "dpi_utils.h"
+#include <commctrl.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
 namespace {
 constexpr wchar_t kClassName[] = L"WinPinOverlayWnd";
-constexpr int kGlyphSize = 20; // logical px at 96 DPI — the glyph itself, independent of cell size
+
+// Glyph ink size in logical px (longest side). The native minimize / maximize / close glyphs
+// are 10 px with 1 px strokes; a 13 px diagonal pin carries about the same visual weight.
+constexpr int kGlyphInk = 13;
+
+// Caption-button fills, measured from the native buttons: a translucent black (light title
+// bars) or white (dark title bars) layer over the title-bar colour, so the same values work
+// for any app's theme. Windows 11 uses a much subtler hover than Windows 10, and its pressed
+// state is lighter than its hover; Windows 10's pressed state is darker.
+struct Fill {
+    BYTE alpha;
+    BYTE grey; // 0 = black layer, 255 = white layer
+};
+struct Fills {
+    Fill hover, pressed;
+};
+constexpr Fills kWin11Light{{15, 0}, {9, 0}};
+constexpr Fills kWin11Dark{{18, 255}, {11, 255}};
+constexpr Fills kWin10Light{{26, 0}, {51, 0}};
+constexpr Fills kWin10Dark{{26, 255}, {51, 255}};
+
+// Rec. 601 luma, 0..255.
+int Luma(COLORREF c) {
+    return (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000;
 }
+} // namespace
 
 const wchar_t* PinOverlay::ClassName() {
     return kClassName;
@@ -25,46 +50,99 @@ void PinOverlay::RegisterWindowClass(HINSTANCE hInstance) {
 
 PinOverlay::PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND)> onClick)
     : m_target(target), m_onClick(std::move(onClick)) {
+    // Not WS_EX_TOPMOST: the tracker stacks the overlay directly above its own target window.
     m_hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         kClassName, L"", WS_POPUP,
         0, 0, 1, 1,
         nullptr, nullptr, hInstance, nullptr);
     SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+
+    // Tooltip, like the native caption buttons have.
+    m_tooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, TOOLTIPS_CLASSW, nullptr,
+                                WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                m_hwnd, nullptr, hInstance, nullptr);
+    if (m_tooltip) {
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = m_hwnd;
+        ti.uId = reinterpret_cast<UINT_PTR>(m_hwnd);
+        ti.lpszText = const_cast<wchar_t*>(L"Pin on top");
+        SendMessageW(m_tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+    }
 }
 
 PinOverlay::~PinOverlay() {
+    if (m_tooltip) DestroyWindow(m_tooltip);
     if (m_hwnd) DestroyWindow(m_hwnd);
+}
+
+void PinOverlay::UpdateTooltip() {
+    if (!m_tooltip) return;
+    TOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.hwnd = m_hwnd;
+    ti.uId = reinterpret_cast<UINT_PTR>(m_hwnd);
+    ti.lpszText = const_cast<wchar_t*>(m_pinned ? L"Unpin" : L"Pin on top");
+    SendMessageW(m_tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
 }
 
 void PinOverlay::SetPinned(bool pinned) {
     if (m_pinned == pinned) return;
     m_pinned = pinned;
-    Paint();
+    UpdateTooltip();
+    Paint(false);
+}
+
+void PinOverlay::SetActive(bool active) {
+    if (m_active == active) return;
+    m_active = active;
+    Paint(false);
 }
 
 void PinOverlay::SetHovered(bool hovered) {
     if (m_hovered == hovered) return;
     m_hovered = hovered;
-    Paint();
+    Paint(false);
+}
+
+void PinOverlay::SetPressed(bool pressed) {
+    if (m_pressed == pressed) return;
+    m_pressed = pressed;
+    Paint(false);
 }
 
 void PinOverlay::MoveTo(RECT cellRect, UINT dpiValue) {
     m_lastRect = cellRect;
     m_lastDpi = dpiValue;
     m_hasPosition = true;
-    Paint();
+    Paint(false);
 }
 
 void PinOverlay::Show() {
+    if (m_visible && IsWindowVisible(m_hwnd)) return;
+    m_visible = true;
     ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
 }
 
 void PinOverlay::Hide() {
+    if (!m_visible && !IsWindowVisible(m_hwnd)) return;
+    m_visible = false;
+    m_hovered = m_pressed = false;
     ShowWindow(m_hwnd, SW_HIDE);
 }
 
-void PinOverlay::Paint() {
+bool PinOverlay::CursorInside() const {
+    POINT pt;
+    if (!GetCursorPos(&pt)) return false;
+    RECT r;
+    GetWindowRect(m_hwnd, &r);
+    return PtInRect(&r, pt) != FALSE;
+}
+
+void PinOverlay::Paint(bool force) {
     if (!m_hasPosition) return;
 
     int w = m_lastRect.right - m_lastRect.left;
@@ -72,19 +150,30 @@ void PinOverlay::Paint() {
     if (w < 1 || h < 1) return;
     POINT topLeft{m_lastRect.left, m_lastRect.top};
 
-    // Pick ink colour from whatever title-bar colour is actually under the cell (works for
-    // any app's theme, including custom-drawn title bars). The cell's top-left pixel sits
-    // outside the rounded hover highlight, and our own alpha=1 fill is visually negligible.
-    bool lightBackground = false;
+    // Pick the ink from whatever title-bar colour is actually under the cell (works for any
+    // app's theme, including custom-drawn title bars). GDI's screen read-back does not
+    // include layered windows, so our own overlay never contaminates the sample.
+    COLORREF background = CLR_INVALID;
     {
         HDC sdc = GetDC(nullptr);
-        COLORREF px = GetPixel(sdc, topLeft.x + 1, topLeft.y + 1);
+        background = GetPixel(sdc, topLeft.x + 1, topLeft.y + 1);
         ReleaseDC(nullptr, sdc);
-        if (px != CLR_INVALID) {
-            // Rec. 601 luma, 0..255
-            int luma = (GetRValue(px) * 299 + GetGValue(px) * 587 + GetBValue(px) * 114) / 1000;
-            lightBackground = luma > 150;
-        }
+    }
+    bool lightBackground = background == CLR_INVALID ? false : Luma(background) > 150;
+
+    unsigned state = (m_pinned ? 1u : 0u) | (m_hovered ? 2u : 0u) | (m_pressed ? 4u : 0u) |
+                     (m_active ? 8u : 0u) | (lightBackground ? 16u : 0u) | (m_lastDpi << 8);
+    if (!force && state == m_paintedState && EqualRect(&m_paintedRect, &m_lastRect)) {
+        return; // nothing visible changed (the resync timer calls this twice a second)
+    }
+    bool sameSize = (m_paintedRect.right - m_paintedRect.left) == w &&
+                    (m_paintedRect.bottom - m_paintedRect.top) == h;
+    if (!force && state == m_paintedState && sameSize) {
+        // Pure move: no need to re-render the bitmap.
+        SetWindowPos(m_hwnd, nullptr, topLeft.x, topLeft.y, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        m_paintedRect = m_lastRect;
+        return;
     }
 
     BITMAPINFO bmi{};
@@ -107,38 +196,33 @@ void PinOverlay::Paint() {
         Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
         Gdiplus::Graphics g(&bmp);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
         g.Clear(Gdiplus::Color(0, 0, 0, 0));
 
         // A layered window with per-pixel alpha is click-through wherever alpha is exactly
-        // 0 — Windows treats fully transparent pixels as "not part of the window" for hit
-        // testing. Since most of this cell is empty space around a thin glyph, that made
-        // the real click target only the glyph's ink instead of the whole button cell.
-        // Alpha=1 is visually indistinguishable from transparent but keeps the entire cell
-        // hit-testable.
+        // 0. Alpha=1 is visually indistinguishable from transparent but keeps the entire
+        // cell hit-testable, like a real caption button.
         Gdiplus::SolidBrush hitTestFill(Gdiplus::Color(1, 0, 0, 0));
         g.FillRectangle(&hitTestFill, 0, 0, w, h);
 
-        if (m_hovered) {
-            // Rounded to match the native caption buttons' own hover highlight shape —
-            // a sharp rectangle butted against their rounded one looked like one malformed
-            // blob instead of two distinct adjacent buttons.
-            float d = static_cast<float>(dpi::Scale(8, m_lastDpi));
-            Gdiplus::GraphicsPath hoverPath;
-            hoverPath.AddArc(0.0f, 0.0f, d, d, 180, 90);
-            hoverPath.AddArc(static_cast<float>(w) - d, 0.0f, d, d, 270, 90);
-            hoverPath.AddArc(static_cast<float>(w) - d, static_cast<float>(h) - d, d, d, 0, 90);
-            hoverPath.AddArc(0.0f, static_cast<float>(h) - d, d, d, 90, 90);
-            hoverPath.CloseFigure();
-            Gdiplus::SolidBrush hoverBrush(lightBackground ? Gdiplus::Color(28, 0, 0, 0)
-                                                           : Gdiplus::Color(55, 255, 255, 255));
-            g.FillPath(&hoverBrush, &hoverPath);
+        if (m_hovered || m_pressed) {
+            // A plain full-cell rectangle, exactly like the native minimize/maximize hover.
+            bool showPressed = m_pressed && m_hovered;
+            const Fills& fills = dpi::IsWindows11OrGreater() ? (lightBackground ? kWin11Light : kWin11Dark)
+                                                             : (lightBackground ? kWin10Light : kWin10Dark);
+            Fill f = showPressed ? fills.pressed : fills.hover;
+            Gdiplus::SolidBrush brush(Gdiplus::Color(f.alpha, f.grey, f.grey, f.grey));
+            g.FillRectangle(&brush, 0, 0, w, h);
         }
 
-        int glyphSize = dpi::Scale(kGlyphSize, m_lastDpi);
-        Gdiplus::GraphicsState state = g.Save();
-        g.TranslateTransform(static_cast<float>((w - glyphSize) / 2), static_cast<float>((h - glyphSize) / 2));
-        DrawPinGlyph(g, glyphSize, m_pinned, lightBackground);
-        g.Restore(state);
+        PinInk ink = m_pinned ? PinInk::Accent
+                              : (m_active || m_hovered ? PinInk::Normal : PinInk::Inactive);
+        int glyphSize = dpi::Scale(kGlyphInk, m_lastDpi);
+        Gdiplus::GraphicsState gs = g.Save();
+        g.TranslateTransform(static_cast<float>(w - glyphSize) / 2.0f,
+                             static_cast<float>(h - glyphSize) / 2.0f);
+        DrawPinGlyph(g, glyphSize, m_pinned, lightBackground, ink);
+        g.Restore(gs);
     }
 
     HDC memDC = CreateCompatibleDC(nullptr);
@@ -149,25 +233,42 @@ void PinOverlay::Paint() {
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     UpdateLayeredWindow(m_hwnd, nullptr, &topLeft, &sz, memDC, &srcPt, 0, &blend, ULW_ALPHA);
 
-    // UpdateLayeredWindow only moves/resizes/repaints — it doesn't touch z-order. Other
-    // windows (notably the target itself, when it's just been made topmost by our own
-    // click handler) can jump above us in the topmost band, so re-assert it every paint.
-    SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
     SelectObject(memDC, oldBmp);
     DeleteDC(memDC);
     DeleteObject(dib);
+
+    m_paintedRect = m_lastRect;
+    m_paintedState = state;
 }
 
 LRESULT CALLBACK PinOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* self = reinterpret_cast<PinOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
+        case WM_LBUTTONDOWN:
+            // Button semantics: press shows the pressed look and captures the mouse; the
+            // click only counts if released over the button, as with the native ones.
+            if (self) {
+                SetCapture(hwnd);
+                self->SetPressed(true);
+            }
+            return 0;
         case WM_LBUTTONUP:
-            if (self && self->m_onClick) self->m_onClick(self->m_target);
+            if (self && self->m_pressed) {
+                bool inside = self->CursorInside();
+                ReleaseCapture(); // WM_CAPTURECHANGED clears the pressed state
+                if (inside && self->m_onClick) self->m_onClick(self->m_target);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (self) self->SetPressed(false);
             return 0;
         case WM_MOUSEMOVE: {
-            if (self && !self->m_hovered) {
+            if (!self) return 0;
+            if (self->m_pressed) {
+                // While captured, hover tracks whether the pointer is still over the button.
+                self->SetHovered(self->CursorInside());
+            } else if (!self->m_hovered) {
                 self->SetHovered(true);
                 TRACKMOUSEEVENT tme{sizeof(tme)};
                 tme.dwFlags = TME_LEAVE;
@@ -177,8 +278,10 @@ LRESULT CALLBACK PinOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             return 0;
         }
         case WM_MOUSELEAVE:
-            if (self) self->SetHovered(false);
+            if (self && !self->m_pressed) self->SetHovered(false);
             return 0;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
         case WM_NCHITTEST:
             return HTCLIENT;
     }

@@ -1,0 +1,36 @@
+name: UI themes
+
+# Screenshots of the pin under different Windows appearance settings (light, dark mode, accent
+# colour on title bars, high contrast) on the Windows 11 look (Server 2025, 125 %) and the
+# Windows 10 look (Server 2022, 100 %). Runs on demand and on pushes to work branches.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+
+jobs:
+  themes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+        theme: [light, dark, accent, contrast]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (scripts\build.bat)
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Run UI matrix (theme subset)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run-matrix.ps1 -Exe build\WinPin.exe -Out ui-out -ScaleStep ${{ matrix.os == 'windows-2025' && 1 || 0 }} -Theme ${{ matrix.theme }} -Only '^(winforms-light|winforms-dark|notepad|explorer|edge|chrome)$'
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: themes-${{ matrix.os }}-${{ matrix.theme }}
+          path: ui-out

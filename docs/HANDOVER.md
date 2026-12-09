@@ -1,13 +1,13 @@
 # WinPin — Handover
 
-Status as of **v1.0.0**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.0.0 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
 WinPin overlays a pin button beside the minimize button of eligible top-level Windows windows.
 Clicking it toggles `WS_EX_TOPMOST` on that window. Pinned windows get a blue pin and a blue
-border. Single static C++17 Win32 executable (~270 KB), CMake + MSVC, no dependencies beyond
-Windows system DLLs.
+border. Single static C++17 Win32 executable, CMake + MSVC, no dependencies beyond Windows system DLLs.
+Since v2.0 it updates itself from GitHub Releases and installs with a one-line PowerShell command.
 
 Repo: <https://github.com/granterogers/AlwaysOnTopPin> · License: MIT · Releases: `WinPin.exe` + SHA-256.
 
@@ -23,10 +23,20 @@ src/PinGlyph.*         icon-font pin glyph (shared with tray icon)
 src/TopmostToggle.*    SetWindowPos TOPMOST/NOTOPMOST + elevation (UIPI) failure detection
 src/TrayIcon.*         Shell_NotifyIcon + context menu
 src/Config.*           winpin.exclude.txt, run-at-startup registry value
+src/Updater.*          self-update: GitHub latest-release check (1 min after start, then 15 min),
+                       download + SHA-256 verify, in-place swap, restart; winpin-update.log
+src/Json.*             minimal JSON reader for the releases API
+src/version.h.in       -> build/generated/version.h (version from CMakeLists project VERSION)
+src/ZOrder.*           keeps a pin/border directly above its own target window in z-order
 src/dpi_utils.*        effective DPI (monitor DPI for DPI-unaware windows), Scale(), Win11 detect
 app.manifest, winpin.rc  Per-Monitor V2 DPI manifest, embedded via the .rc (linker manifest is off)
 scripts/build.bat      one-command local build (vswhere -> vcvars64 -> CMake/NMake)
-.github/workflows      CI: Windows build of Release, uploads WinPin.exe artifact
+scripts/install.ps1    one-line installer (published as a release asset): irm .../install.ps1 | iex
+.github/workflows      build.yml: build on main/PRs. release.yml: publish vX from main when new.
+                       ui-matrix.yml / update-test.yml: UI matrix and updater test on work branches
+tests/ui               run-matrix.ps1 (+ Harness.cs, TestWindow.ps1): cross-app UI test, screenshots, report
+tests/update           run-update-test.ps1: end-to-end updater + install test (throwaway VM only)
+tests/probe            WinPinProbe.exe (-DWINPIN_BUILD_PROBE=ON): prints what ButtonLocator sees for an HWND
 docs/images            README screenshots
 ```
 
@@ -41,19 +51,39 @@ Verify static linking after any CMake change: `dumpbin /dependents WinPin.exe` m
 
 Win event hooks (create/destroy/show/hide/minimize/location/foreground) plus a 500 ms resync
 timer keep a map of tracked windows. A window is eligible if visible, `WS_CAPTION`, not cloaked,
-non-empty, not a shell/tray/overlay class and not on the exclusion list; windows whose bounds
-match an already-tracked window (within 2 px) are treated as duplicates. For each, a pin cell is
-placed immediately left of the minimize button (UIA first, geometry fallback). Pin state is
-initialised from the window's actual `WS_EX_TOPMOST` bit.
+non-empty, not a shell/tray/overlay class and not on the exclusion list; windows of the same
+process whose bounds match an already-tracked window (within 2 px) are treated as duplicates,
+unless both are maximized. On every reposition the window must still be decoratable (caption,
+not minimized/cloaked, not covering its monitor un-maximized = full-screen), else the pin hides.
+The pin cell sits immediately left of minimize (or of close, for close-only windows), found by
+`ButtonLocator`: a pruned UIA walk of the top-right corner, minimize picked by name hint or by
+layout (rightmost run of equal cells), then checked with `WM_NCHITTEST` and corrected from the
+window's own hit-testing if it disagrees; geometric estimate as last resort. The result is cached
+relative to the frame's top-right and re-queried on size/DPI/maximize change (throttled to
+300 ms while resizing), again 1 s and 3 s after the window appears or changes layout (custom
+title bars finish laying out late), then every 10 s (2 s while on the geometric fallback), never
+for hung apps. When the window reports its caption buttons through hit-testing, the cell is slid
+left (at most 5 cells) to the nearest stretch that answers `HTCAPTION` and overlaps no
+interactive UIA element the corner walk saw (the walk covers 9 cells for this), so it never
+covers an app's own title-bar control (VS Code's layout toggles, Firefox's tab list answer
+`HTCLIENT`; VS Code's hit-testing is briefly stale after a resize, hence the UIA check). UIA
+controls are ignored when hit-testing had to override UIA's minimize (Firefox: its bounds are
+wrong). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
+Firefox / Store apps are shown cloaked and uncloaked later.
+Each pin and border is stacked directly above its target (`ZOrder`), re-asserted on reposition
+and on every foreground change. Pin state follows the window's real `WS_EX_TOPMOST` bit.
 
 ## 5. Hard-won gotchas (read before changing overlay/DPI code)
 
 1. **Transparent layered pixels are click-through.** In a per-pixel-alpha layered window, pixels
    with alpha 0 pass clicks through. The pin cell is filled with alpha=1 black so the *whole* cell is
    hit-testable. Removing that fill shrinks the clickable area to the glyph's ink.
-2. **`UpdateLayeredWindow` doesn't touch z-order.** The target becoming topmost can bury its own
-   overlay, so every `Paint()` re-asserts `HWND_TOPMOST`, and `WindowTracker` reclaims topmost for all
-   overlays on every foreground change.
+2. **Overlays are not topmost any more.** v1.0 made every pin `HWND_TOPMOST`, so a pin floated over
+   any window covering its target. Now `zorder::StackAbove` inserts each overlay right after the
+   window above its target (entering the topmost band first when the target is topmost, because
+   inserting after a topmost window alone doesn't promote a window). Activating a window raises it
+   over its pin until the foreground event restacks — an unavoidable few-ms flicker.
+   `UpdateLayeredWindow` never changes z-order.
 3. **`WIN32_LEAN_AND_MEAN` strips headers** — include `<objbase.h>`/`<oleauto.h>` before
    `<uiautomation.h>`, and `<shellapi.h>` for the tray.
 4. **`GetWindowRect` includes the invisible resize border.** Use
@@ -72,46 +102,95 @@ initialised from the window's actual `WS_EX_TOPMOST` bit.
    characters (they get stripped from source).
 10. **Ink colour** is chosen by sampling the screen pixel at the cell's top-left (luma > 150 -> dark ink), so
     it adapts to any app's title-bar colour.
-11. **Modern Notepad / WinUI custom title bars** expose only a "Close Tab" button to UIA, so these use the geometric fallback.
+11. **Modern Notepad / WinUI custom title bars** were reported to expose only a "Close Tab" button to UIA.
+    They now go through the hit-test path (WinUI title bars answer `WM_NCHITTEST` with `HTMINBUTTON`
+    for snap layouts). Not verifiable on the CI images (no modern Notepad on Windows Server): check
+    on a Windows 11 client.
+12. **Never match caption buttons by English name alone.** "Minimize" is localized; the locator uses
+    a name hint (`inimi`) and falls back to layout. Also never trust the first match of a whole-tree
+    UIA search: web content can contain "Minimize" buttons, and walking a browser's whole tree
+    turns on its full accessibility mode. The walk only descends into elements overlapping the
+    title bar's top-right corner.
+13. **Firefox's native UIA bounds for its caption buttons are wrong** (28x28 at the wrong x, vs the
+    real 57x45 at 125 %); MSAA and `WM_NCHITTEST` are right. Hence the hit-test check.
+14. **`WM_NCHITTEST` coordinates** are only trustworthy for per-monitor-aware targets (or at 96 DPI);
+    DPI-virtualized targets skip the hit-test path and keep UIA's answer.
+15. **Native caption metrics measured on the CI VMs** (Server 2025 = Windows 11 UI, Server 2022 =
+    Windows 10 UI): glyphs 10 logical px with 1 px strokes; active ink pure black/white; inactive
+    ink luma ~146 (light) / ~121 (dark); Win11 hover is a full-cell ~4-6 % black/white layer
+    (Chromium uses ~10 %), Win10 hover 10 % and pressed 20 %. `PinOverlay.cpp`/`PinGlyph.cpp` hold the
+    constants.
+16. **Test-harness pitfalls:** PowerShell passes `$null` to a .NET `string` parameter as `""`;
+    `Graphics.CopyFromScreen` rejects `CaptureBlt` (use `BitBlt` with `SRCCOPY|CAPTUREBLT`, or layered
+    windows are missing from screenshots); `Measure` is an alias of `Measure-Object` and shadows a
+    function of that name; GitHub's Windows images leave a runner console (and on Server 2022 a
+    System Properties dialog) on the desktop — the harness minimizes them first.
 
 ## 6. How it was verified (and what wasn't)
 
-Verified:
-- Clean builds with both generators; static CRT confirmed via `dumpbin /dependents`; embedded PerMonitorV2 manifest.
-- In **Windows Sandbox** (100% clean desktop): 8 real mouse clicks on a demo window's pin produced 8 correct
-  alternating toggles; all `SetWindowPos` calls succeeded. Pin positioned as a 58x38 cell directly left of
-  minimize at 125% scaling, dark ink on a light title bar, blue + border when pinned.
-- Earlier live checks: Chrome (UIA path) and a standard WinForms window.
+v1.1 was verified with the UI matrix (`tests/ui`, workflow `ui-matrix.yml`) on GitHub-hosted
+throwaway VMs — Windows Server 2025 (Windows 11 shell/DWM, build 26100) and Server 2022
+(Windows 10 shell/DWM, build 20348), each at 100 % and 125 % (1920x1080), plus a v1.0.0 baseline
+on the same harness for before/after screenshots. Per app it records the pin rect vs the native
+minimize rect (UIA via the managed client, `WM_GETTITLEBARINFOEX`), real mouse clicks toggling
+`WS_EX_TOPMOST` on and off, and zoomed screenshots of unpinned / hover / native hover / pinned /
+inactive / maximized states.
+
+Passing in all four configurations: WinForms (light, dark title bar, long title, DPI-unaware,
+no-maximize, close-only dialog, tool window), WPF, Notepad (classic), console (conhost), Explorer,
+Regedit, Task Manager, Edge, Chrome, Firefox, VS Code, Windows Terminal (Server 2025 only: it
+won't launch on the 2022 image). Pin is edge to edge with minimize, same top and height, normal
+and maximized. Also: covered window's pin is hidden under the covering window and returns on
+activation; Edge F11 hides the pin; minimize/restore; two maximized windows both get pins; idle
+CPU 0-16 ms per 5 s (v1.0: 140-270 ms); static CRT checked with `dumpbin /dependents` in CI.
 
 Not verified / known soft spots:
-- Final release exe was **not** re-run in the sandbox after instrumentation was stripped (it is
-  byte-identical to a rebuild of the verified source; the stripped lines were temporary logging only).
-- Notepad (WinUI) fallback alignment, maximized/snapped windows, multi-monitor mixed DPI, Teams/VS Code/
-  Office title bars, and high-contrast themes have **not** been systematically checked.
-- Live-desktop click automation is unreliable (other windows steal z-order/focus, and it is disruptive for
-  the user). Use Windows Sandbox (`WindowsSandbox.exe` with a `.wsb` mapping the exe read-only and an output
-  folder writable; only one sandbox instance can run at a time) or a throwaway window.
-  Remember Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`, for inline `Add-Type` C# that uses System.Drawing.
+- Windows 11 *client* specifics: modern (WinUI) Notepad, Teams, Office, Settings, and the Win11
+  snap-layout flyout interplay. The Server images have no WinUI Notepad.
+- Multi-monitor and mixed-DPI moves between monitors (the VM has one display); 150 %+ scaling.
+- High-contrast themes; RTL (mirrored) title bars; elevated targets (CI runs everything elevated).
+- Long-running behaviour (hours, sleep/resume, explorer restart).
+- Live-desktop click automation is unreliable and disruptive; use Windows Sandbox (`WindowsSandbox.exe`
+  with a `.wsb` mapping the exe read-only and an output folder writable; one instance at a time) or
+  the CI matrix. Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`, for inline `Add-Type` C#
+  that uses System.Drawing.
 
-## 7. Releasing
+## 7. Releasing and updates
 
-- A user-level hook auto-tags on push to `main`: first push -> `v1.0.0`, every later push to `main` bumps the
-  **minor** (v1.1.0, v1.2.0...). **Do not tag manually.** Batch changes into as few pushes to `main` as practical,
-  or use PRs and merge when ready.
-- To publish: build with `scripts\build.bat`, compute `Get-FileHash build\WinPin.exe`, then
-  `gh release create vX.Y.Z build\WinPin.exe --title ... --notes ...` against the tag the hook created.
+- **The version lives in `CMakeLists.txt`** (`project(WinPin VERSION x.y.z)`); CMake generates
+  `version.h` from it, which feeds the VERSIONINFO resource, the tray tooltip, About and the updater.
+- **`release.yml`** runs on every push to `main`: if release `v<version>` doesn't exist yet it
+  builds with `scripts\build.bat`, checks static CRT and the embedded version, and publishes the
+  release (tag created at that commit) with `WinPin.exe`, `WinPin.exe.sha256`, `install.ps1` and
+  the version's CHANGELOG section. So: bump the version + CHANGELOG in the PR, merge, done.
+- The user-level hook that auto-tags pushes to `main` (minor bumps) predates this and is not
+  needed any more; its tags don't affect the updater, which only looks at the latest *release*.
+  Disable it to avoid stray tags. **Don't tag manually.**
+- **Updater** (`src/Updater.*`): GET `api.github.com/repos/granterogers/AlwaysOnTopPin/releases/latest`
+  (HTTPS only, TLS 1.2+); newer `tag_name` -> download asset `WinPin.exe` to `WinPin.exe.new`
+  next to the exe, verify SHA-256 against the asset's API `digest` (fallback: the
+  `WinPin.exe.sha256` asset; no hash = no install), check `MZ`; then on the UI thread rename the
+  running exe to `.old`, move `.new` into place, start it with `--after-update` and exit. The new
+  instance waits on the single-instance mutex (`Local\WinPin.SingleInstance.6f1c2d9e`) for the old
+  one, then deletes `.old`. Rolls back if the new exe can't be started. 60 req/h unauthenticated
+  API limit per IP is far above 4 checks/h. Logs to `winpin-update.log` next to the exe.
+- Test builds (`-DWINPIN_UPDATE_TEST=ON`, `-DWINPIN_VERSION_OVERRIDE=0.9.0`) honour
+  `WINPIN_UPDATE_URL`, `WINPIN_UPDATE_FIRST_MS`, `WINPIN_UPDATE_INTERVAL_MS` and allow plain HTTP;
+  release builds compile that out. `update-test.yml` uses them with a local fake release.
+- Users on v1.x have no updater: they need the install command once.
 - Update `CHANGELOG.md` with each release.
 
 ## 8. Roadmap / suggested next steps
 
-1. Add a version resource (`VERSIONINFO`) and show the version in tray > About (bug template asks for it).
-2. Systematic cross-app test matrix (see "Not verified") — ideally scripted inside Windows Sandbox.
+1. Code-sign the exe (SmartScreen) and verify the signature in the updater as well as the SHA-256.
+2. Run `tests/ui/run-matrix.ps1` in Windows Sandbox on a Windows 11 client for the apps the Server
+   images lack (modern Notepad, Teams, Office, Settings) and at 150 %/mixed DPI.
 3. Persist pinned windows per exe (optional) and a hotkey toggle for the foreground window.
-4. Code-sign the exe to avoid SmartScreen warnings.
-5. Smarter placement for custom title bars (e.g. UIA tree heuristics or per-app offsets).
-6. Cap UIA cost: the 500 ms timer runs a UIA search per visible tracked window on the UI thread; cache
-   the located rect per window and only re-query on size/DPI change if this shows up in profiling.
-7. Arm64 build and a MSIX/winget package.
+4. A setting to turn automatic updates off (and a beta channel), if ever wanted.
+5. Placement when an app's own title-bar buttons leave no empty cell within 5 cells of minimize
+   (the pin then covers the nearest one), and for apps whose hit-testing doesn't distinguish
+   buttons from empty title bar.
+6. Arm64 build and a MSIX/winget package.
 
 ## 9. Environment notes (author's machine)
 

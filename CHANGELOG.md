@@ -1,5 +1,71 @@
 # Changelog
 
+## v2.0.0
+
+WinPin now installs with one command and keeps itself up to date, and the pin looks and
+behaves like a native caption button in every app tested.
+
+**Install and updates**
+- One-line install (PowerShell, no admin): `irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/install.ps1 | iex`.
+  Installs to `%LOCALAPPDATA%\Programs\WinPin`, turns on Run at Startup and starts WinPin.
+- Automatic updates: WinPin checks GitHub Releases a minute after starting and every 15
+  minutes, downloads new versions silently, verifies their SHA-256 against the digest GitHub
+  publishes, swaps itself and restarts (pinned windows stay pinned; no reboot needed).
+- **Check for Updates** in the tray menu; the version is shown in About, the tray tooltip and
+  the exe's file properties.
+- Only one WinPin runs per user session.
+- Releases are built and published by GitHub Actions when the version changes on `main`.
+
+**Placement**
+- Pins and the pinned border are stacked directly above their own window instead of being
+  always-on-top, so a window covering another also covers its pin (pins no longer float over
+  other apps).
+- Caption buttons are found by layout, not by the English name "Minimize", so non-English
+  Windows works; UI Automation results are checked against the window's own hit-testing and
+  corrected when they disagree (fixes the pin landing on Firefox's maximize button).
+- In apps that put their own buttons beside the caption buttons (VS Code's layout toggles,
+  Firefox's tab list) the pin moves left to the nearest empty stretch of title bar instead of
+  covering one of them (using the app's own hit-testing and its UI Automation controls to tell
+  the two apart, re-checked 1 s and 3 s after the window appears or changes size, since such
+  title bars finish laying out a moment later).
+- The pin is drawn as a built-in vector pushpin when Windows has neither icon font
+  (Segoe Fluent Icons / Segoe MDL2 Assets), as on some Windows Server images; it was blank.
+- High-contrast mode: the pin sits beside minimize on standard windows (it landed on the
+  maximize button, misled by the much smaller classic button hit areas).
+- Close-only dialogs and tool windows get the pin right beside their (narrower) close button
+  instead of a guessed position.
+- The pin hides while a window is full-screen (browser F11, video players) or has dropped its
+  title bar, and comes back afterwards.
+- A window that opens maximized while another app is maximized now gets its pin (it was
+  mistaken for a duplicate); minimized windows are likewise never treated as duplicates.
+- Windows that are shown while cloaked and only uncloaked once painted (Firefox at startup,
+  Store apps, windows on another virtual desktop) now get their pin when they appear; they
+  could previously be skipped until they were next activated.
+
+**Look**
+- Glyph sized to the native minimize / maximize / close glyphs (it was about twice as big and
+  clipped on maximized windows).
+- Full-cell hover and pressed fills measured from the native Windows 10 / 11 buttons; press
+  and release behave like a real button; "Pin on top" / "Unpin" tooltip.
+- Unpinned glyph dims when its window is inactive, like the native glyphs.
+- Pinned blue uses the Windows 11 light-accent tint on dark title bars for contrast.
+- The pinned border follows Windows 11's rounded corners and is drawn inside maximized windows
+  (it was off-screen).
+- The pin follows the window's real always-on-top state, including when an app sets it itself.
+
+**Efficiency**
+- Caption-button positions are cached per window; moving a window costs no UI Automation calls,
+  and lookups walk only the title bar's corner (never browser page content). Hung apps are
+  never queried. Idle CPU went from ~4 % of a core to ~0.
+- Unchanged pins and borders are no longer repainted twice a second.
+
+**Testing**
+- `tests/ui`: a cross-app UI matrix (Notepad, Explorer, Regedit, Task Manager, console,
+  Edge, Chrome, Firefox, VS Code, Windows Terminal, WinForms/WPF variants, dialogs, tool
+  windows; normal / hover / pinned / inactive / maximized; overlap, full-screen,
+  minimize/restore, two maximized windows, idle CPU) run on throwaway GitHub-hosted Windows
+  VMs by `.github/workflows/ui-matrix.yml` at 100 % and 125 %, with a v1.0.0 baseline.
+
 ## v1.0.0
 
 First release.

@@ -1,0 +1,45 @@
+name: Update test
+
+# End-to-end test of the self-updater and the install script on a throwaway Windows VM:
+# an older test build updates itself from a local fake release and from the real GitHub
+# release, tampered downloads are refused, single-instance hand-over, and `irm | iex` install.
+# Runs on demand and on pushes to work branches; never on main.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+
+jobs:
+  update:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release (scripts\build.bat)
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Build test variants (old 0.9.0 and current, with test overrides)
+        shell: pwsh
+        run: |
+          # Quoted: PowerShell would split an unquoted -DX=0.9.0 at the dots.
+          cmake -S . -B build-old -A x64 "-DWINPIN_UPDATE_TEST=ON" "-DWINPIN_VERSION_OVERRIDE=0.9.0"
+          cmake --build build-old --config Release
+          cmake -S . -B build-new -A x64 -DWINPIN_UPDATE_TEST=ON
+          cmake --build build-new --config Release
+          foreach ($e in 'build\WinPin.exe', 'build-old\Release\WinPin.exe', 'build-new\Release\WinPin.exe') {
+            "{0}: {1}" -f $e, (Get-Item $e).VersionInfo.ProductVersion
+          }
+          if ((Get-Item build-old\Release\WinPin.exe).VersionInfo.ProductVersion -ne '0.9.0') { throw 'old test build is not 0.9.0' }
+
+      - name: Run updater test
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\update\run-update-test.ps1 -Old build-old\Release\WinPin.exe -New build-new\Release\WinPin.exe -Prod build\WinPin.exe -Out update-out
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-test
+          path: update-out

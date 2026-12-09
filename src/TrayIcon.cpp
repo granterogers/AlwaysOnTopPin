@@ -1,5 +1,6 @@
 #include "TrayIcon.h"
 #include "PinGlyph.h"
+#include "version.h"
 #include <objidl.h>
 #include <gdiplus.h>
 
@@ -11,6 +12,7 @@ enum MenuId {
     kMenuToggleStartup,
     kMenuEditExclusions,
     kMenuReloadExclusions,
+    kMenuCheckForUpdates,
     kMenuAbout,
     kMenuExit,
 };
@@ -26,7 +28,7 @@ TrayIcon::TrayIcon(HWND ownerWnd, HINSTANCE hInstance) : m_owner(ownerWnd), m_hI
     m_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     m_nid.uCallbackMessage = WM_WINPIN_TRAYICON;
     m_nid.hIcon = m_iconEnabled;
-    wcsncpy_s(m_nid.szTip, L"WinPin", _TRUNCATE);
+    wcsncpy_s(m_nid.szTip, L"WinPin v" WINPIN_VERSION_WSTR, _TRUNCATE);
 }
 
 TrayIcon::~TrayIcon() {
@@ -42,7 +44,7 @@ HICON TrayIcon::CreateAppIcon(bool enabled) {
     Graphics g(&bmp);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.Clear(Color(0, 0, 0, 0));
-    DrawPinGlyph(g, size, enabled);
+    DrawPinGlyphColor(g, size, enabled, enabled ? Color(255, 0, 120, 215) : Color(255, 255, 255, 255));
 
     HICON icon = nullptr;
     bmp.GetHICON(&icon);
@@ -80,6 +82,7 @@ void TrayIcon::ShowContextMenu(bool enabled, bool startupEnabled) {
     AppendMenuW(menu, MF_STRING, kMenuEditExclusions, L"Edit Exclusion List...");
     AppendMenuW(menu, MF_STRING, kMenuReloadExclusions, L"Reload Exclusions");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuCheckForUpdates, L"Check for Updates");
     AppendMenuW(menu, MF_STRING, kMenuAbout, L"About WinPin");
     AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
 
@@ -95,6 +98,7 @@ void TrayIcon::ShowContextMenu(bool enabled, bool startupEnabled) {
         case kMenuToggleStartup: OnCommand(TrayCommand::ToggleStartup); break;
         case kMenuEditExclusions: OnCommand(TrayCommand::EditExclusions); break;
         case kMenuReloadExclusions: OnCommand(TrayCommand::ReloadExclusions); break;
+        case kMenuCheckForUpdates: OnCommand(TrayCommand::CheckForUpdates); break;
         case kMenuAbout: OnCommand(TrayCommand::About); break;
         case kMenuExit: OnCommand(TrayCommand::Exit); break;
     }
