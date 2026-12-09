@@ -86,7 +86,7 @@ $scenarios = @(
     @{ Name = 'edge';            Launch = { Start-Process $edge -ArgumentList ($browserArgs + @("--user-data-dir=$tmp\edge", $page)) -PassThru }; Find = { [H]::WaitFind('msedge', 'WinPin test page', $null, 40000) } }
     @{ Name = 'chrome';          Launch = { Start-Process $chrome -ArgumentList ($browserArgs + @("--user-data-dir=$tmp\chrome", $page)) -PassThru }; Find = { [H]::WaitFind('chrome', 'WinPin test page', $null, 40000) } }
     @{ Name = 'firefox';         Launch = { Start-Process $firefox -ArgumentList @('-no-remote', '-profile', "$tmp\ff", '-new-window', $page) -PassThru }; Find = { [H]::WaitFind('firefox', 'WinPin test page', $null, 40000) } }
-    @{ Name = 'vscode';          Launch = { Start-Process $code -ArgumentList @("--user-data-dir=$tmp\code", '--extensions-dir', "$tmp\codeext", '--disable-workspace-trust', '--new-window', $page) -PassThru }; Find = { [H]::WaitFind('Code', $null, $null, 40000) } }
+    @{ Name = 'vscode';          Launch = { Start-Process $code -ArgumentList @("--user-data-dir=$tmp\code", '--extensions-dir', "$tmp\codeext", '--disable-workspace-trust', '--new-window', $page) -PassThru }; Find = { [H]::WaitFind('Code', $null, $null, 40000) }; Prep = { param($h) Start-Sleep 5; [H]::Activate($h); [H]::Key(0x1B); Start-Sleep -Milliseconds 400; [H]::Key(0x1B); Start-Sleep 2 } }
     @{ Name = 'terminal';        Launch = { Start-Process wt.exe -ArgumentList @('--title', 'WinPin terminal') -PassThru }; Find = { [H]::WaitFind('WindowsTerminal', $null, $null, 20000) } }
 )
 
@@ -143,6 +143,7 @@ foreach ($s in $scenarios) {
         $proc = & $s.Launch
         $h = & $s.Find
         if ($h -eq [IntPtr]::Zero) { $r.notes += 'window not found'; Log "window not found. Visible windows:`n$([H]::ListTopLevel())"; continue }
+        if ($s.Prep) { & $s.Prep $h }
         $r.class = [H]::ClassOf($h); $r.title = [H]::TitleOf($h)
         $r.style = '0x{0:X}' -f [H]::Style($h); $r.exstyle = '0x{0:X}' -f [H]::ExStyle($h)
         Start-Sleep 1
