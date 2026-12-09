@@ -1,0 +1,95 @@
+name: Release
+
+# Publishes a GitHub release whenever main carries a version (CMakeLists.txt project VERSION)
+# that has no release yet: builds WinPin.exe, checks it, and uploads it with its SHA-256 and
+# the install script. Installed copies of WinPin pick the new release up by themselves within
+# 15 minutes. Pushes to main without a version bump do nothing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        shell: pwsh
+        run: |
+          $m = Select-String -Path CMakeLists.txt -Pattern 'project\(WinPin VERSION (\d+\.\d+\.\d+)'
+          if (-not $m) { throw 'No project(WinPin VERSION x.y.z) in CMakeLists.txt' }
+          $ver = $m.Matches[0].Groups[1].Value
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          gh release view "v$ver" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release v$ver already exists; nothing to do."
+            "exists=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "Will release v$ver."
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+          $global:LASTEXITCODE = 0
+
+      - name: Build (scripts\build.bat)
+        if: steps.v.outputs.exists == 'false'
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Check the binary
+        if: steps.v.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents build\WinPin.exe
+          $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { throw 'Dynamic CRT dependency found' }
+          $embedded = (Get-Item build\WinPin.exe).VersionInfo.ProductVersion
+          if ($embedded -ne '${{ steps.v.outputs.version }}') { throw "Exe reports version $embedded, expected ${{ steps.v.outputs.version }}" }
+
+      - name: Publish release
+        if: steps.v.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.v.outputs.version }}'
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build\WinPin.exe dist\WinPin.exe
+          Copy-Item scripts\install.ps1 dist\install.ps1
+          $hash = (Get-FileHash -Algorithm SHA256 dist\WinPin.exe).Hash.ToLowerInvariant()
+          Set-Content -Path dist\WinPin.exe.sha256 -Value "$hash  WinPin.exe" -Encoding ascii -NoNewline
+
+          # Release notes: this version's CHANGELOG section plus install instructions.
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## v$([regex]::Escape($ver))\b" | Select-Object -First 1).LineNumber
+          $section = @()
+          if ($start) {
+            for ($i = $start; $i -lt $lines.Count -and $lines[$i] -notmatch '^## '; $i++) { $section += $lines[$i] }
+          }
+          $notes = @(
+            '**Install or update** (PowerShell, no admin rights needed):'
+            ''
+            '```powershell'
+            'irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/install.ps1 | iex'
+            '```'
+            ''
+            'Already running WinPin 2.0 or later? It updates itself within 15 minutes (or use **Check for Updates** in the tray menu).'
+            ''
+            "SHA-256 of WinPin.exe: ``$hash``"
+            ''
+          ) + $section
+          Set-Content -Path notes.md -Value ($notes -join "`n") -Encoding utf8
+
+          gh release create "v$ver" dist\WinPin.exe dist\WinPin.exe.sha256 dist\install.ps1 `
+            --title "WinPin v$ver" --notes-file notes.md --target $env:GITHUB_SHA

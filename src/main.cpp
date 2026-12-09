@@ -7,29 +7,37 @@
 #include "TrayIcon.h"
 #include "PinOverlay.h"
 #include "BorderOverlay.h"
+#include "Updater.h"
+#include "version.h"
 
 namespace {
 
 constexpr wchar_t kMainClassName[] = L"WinPinMainWnd";
 constexpr UINT_PTR kResyncTimerId = 1;
 constexpr UINT kResyncIntervalMs = 500;
+// One WinPin per user session; an updated instance waits here for the old one to exit.
+constexpr wchar_t kSingleInstanceMutex[] = L"Local\\WinPin.SingleInstance.6f1c2d9e";
+constexpr DWORD kUpdateHandoverWaitMs = 30000;
 
 Config g_config;
 std::unique_ptr<WindowTracker> g_tracker;
 std::unique_ptr<TrayIcon> g_tray;
+std::unique_ptr<Updater> g_updater;
 UINT g_taskbarCreatedMsg = 0;
 
 void ShowAbout(HWND owner) {
     MessageBoxW(owner,
-                L"WinPin\n\n"
-                L"Adds a clickable pin next to a window's minimize button to toggle "
-                L"\"always on top\" without a tray-icon workflow.\n\n"
+                L"WinPin v" WINPIN_VERSION_WSTR L"\n\n"
+                L"Adds a pin button next to every window's minimize button. Click it to keep "
+                L"that window always on top; click again to release it.\n\n"
+                L"WinPin updates itself from GitHub Releases: it checks every 15 minutes and "
+                L"installs new versions silently (use \"Check for Updates\" to check now).\n\n"
                 L"Known limitations:\n"
-                L"- Custom-drawn title bars (some Electron/Chromium apps) may use the "
-                L"geometric fallback and sit slightly off.\n"
+                L"- Title bars that expose neither UI Automation nor hit-testing get the pin "
+                L"from the standard caption layout and may sit slightly off.\n"
                 L"- Elevated windows require running WinPin as administrator.\n"
-                L"- Exclusive full-screen apps are intentionally skipped.\n"
-                L"- Z-order isn't specially arbitrated against other always-on-top windows.",
+                L"- Full-screen windows get no pin while full-screen.\n\n"
+                L"github.com/granterogers/AlwaysOnTopPin",
                 L"About WinPin", MB_OK | MB_ICONINFORMATION);
 }
 
@@ -47,6 +55,9 @@ void HandleTrayCommand(HWND hwnd, TrayCommand cmd) {
         case TrayCommand::ReloadExclusions:
             g_config.Reload();
             g_tracker->RescanAll();
+            break;
+        case TrayCommand::CheckForUpdates:
+            if (g_updater) g_updater->CheckNow(true);
             break;
         case TrayCommand::About:
             ShowAbout(hwnd);
@@ -66,6 +77,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     switch (msg) {
         case WM_TIMER:
             if (wParam == kResyncTimerId && g_tracker) g_tracker->OnTimerTick();
+            else if (g_updater) g_updater->OnTimer(wParam);
+            return 0;
+
+        case WM_WINPIN_UPDATER:
+            // An installed update has started the new version: hand over by exiting.
+            if (g_updater && g_updater->OnResult(lParam)) DestroyWindow(hwnd);
             return 0;
 
         case WM_WINPIN_TRAYICON:
@@ -85,6 +102,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
         case WM_DESTROY:
             KillTimer(hwnd, kResyncTimerId);
+            g_updater.reset();
             if (g_tray) g_tray->Remove();
             if (g_tracker) g_tracker->Stop();
             PostQuitMessage(0);
@@ -96,6 +114,17 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 } // namespace
 
 int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
+    // Single instance. After an update the new version starts while the old one is still
+    // shutting down, so it waits for the old one to release the mutex (or die: abandoned).
+    HANDLE instanceMutex = CreateMutexW(nullptr, FALSE, kSingleInstanceMutex);
+    if (instanceMutex) {
+        DWORD wait = WaitForSingleObject(instanceMutex, Updater::StartedByUpdate() ? kUpdateHandoverWaitMs : 0);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+            CloseHandle(instanceMutex);
+            return 0; // already running
+        }
+    }
+
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
@@ -135,6 +164,12 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     g_tray->Show();
     SetTimer(hiddenWnd, kResyncTimerId, kResyncIntervalMs, nullptr);
 
+    g_updater = std::make_unique<Updater>(hiddenWnd);
+    g_updater->Notify = [](const std::wstring& title, const std::wstring& message) {
+        if (g_tray) g_tray->NotifyBalloon(title, message);
+    };
+    g_updater->Start();
+
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -146,5 +181,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
 
     Gdiplus::GdiplusShutdown(gdiplusToken);
     CoUninitialize();
+    if (instanceMutex) {
+        ReleaseMutex(instanceMutex);
+        CloseHandle(instanceMutex);
+    }
     return static_cast<int>(msg.wParam);
 }

@@ -11,6 +11,7 @@ enum class TrayCommand {
     ToggleStartup,
     EditExclusions,
     ReloadExclusions,
+    CheckForUpdates,
     About,
     Exit,
 };
