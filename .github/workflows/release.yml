@@ -3,10 +3,12 @@ name: Release
 # Publishes a GitHub release whenever main carries a version (CMakeLists.txt project VERSION)
 # that has no release yet: builds WinPin.exe, checks it, and uploads it with its SHA-256 and
 # the install script. Installed copies of WinPin pick the new release up by themselves within
-# 15 minutes. Pushes to main without a version bump do nothing.
+# 15 minutes. Pushes to main without a version bump do nothing. Pushes to work branches (and
+# manual runs without 'publish') are dry runs: same build and checks, files uploaded as an
+# artifact, nothing published.
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**', 'test/**']
   workflow_dispatch:
     inputs:
       publish:
@@ -26,6 +28,7 @@ jobs:
     runs-on: windows-2025
     env:
       GH_TOKEN: ${{ github.token }}
+      PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -99,14 +102,14 @@ jobs:
           Copy-Item notes.md dist\release-notes.md
 
       - name: Upload release files (dry run)
-        if: steps.v.outputs.exists == 'false' && github.event_name == 'workflow_dispatch' && !inputs.publish
+        if: steps.v.outputs.exists == 'false' && env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-dry-run
           path: dist
 
       - name: Publish
-        if: steps.v.outputs.exists == 'false' && (github.event_name == 'push' || inputs.publish)
+        if: steps.v.outputs.exists == 'false' && env.PUBLISH == 'true'
         shell: pwsh
         run: |
           $ver = '${{ steps.v.outputs.version }}'
