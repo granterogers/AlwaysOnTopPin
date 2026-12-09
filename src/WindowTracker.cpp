@@ -2,6 +2,7 @@
 #include "Config.h"
 #include "TopmostToggle.h"
 #include "dpi_utils.h"
+#include "ZOrder.h"
 #include <dwmapi.h>
 #include <string>
 #include <cstdlib>
@@ -70,10 +71,17 @@ void WindowTracker::RescanAll() {
     EnumWindows(&WindowTracker::EnumWindowsProcThunk, reinterpret_cast<LPARAM>(this));
 }
 
-void WindowTracker::ReclaimTopmostForAll() {
+void WindowTracker::RestackAll() {
     for (auto& [hwnd, tracked] : m_tracked) {
         if (tracked.visible) RepositionOverlay(hwnd);
     }
+}
+
+void WindowTracker::SetForeground(HWND hwnd) {
+    // Mirror the native caption: only the foreground window draws its caption glyphs at full
+    // strength; every other window's are dimmed.
+    m_foreground = hwnd;
+    for (auto& [h, tracked] : m_tracked) tracked.overlay->SetActive(h == hwnd);
 }
 
 void WindowTracker::OnTimerTick() {
@@ -139,8 +147,9 @@ void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idCh
             // the topmost band (this is exactly how a pin's click target can end up buried
             // under an unrelated window) — reclaim topmost for everything visible right now,
             // not just the newly-foregrounded window's own overlay.
+            SetForeground(hwnd);
             ConsiderWindow(hwnd);
-            ReclaimTopmostForAll();
+            RestackAll();
             break;
 
         case EVENT_OBJECT_DESTROY:
@@ -219,6 +228,7 @@ void WindowTracker::AddWindow(HWND hwnd) {
 
     LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     tracked.overlay->SetPinned((exStyle & WS_EX_TOPMOST) != 0);
+    tracked.overlay->SetActive(hwnd == GetForegroundWindow());
 
     m_overlayHwnds.insert(tracked.overlay->Handle());
     m_overlayHwnds.insert(tracked.border->Handle());
@@ -230,6 +240,7 @@ void WindowTracker::RemoveWindow(HWND hwnd) {
     if (it == m_tracked.end()) return;
     m_overlayHwnds.erase(it->second.overlay->Handle());
     m_overlayHwnds.erase(it->second.border->Handle());
+    m_locator.Forget(hwnd);
     m_tracked.erase(it);
 }
 
@@ -238,17 +249,47 @@ void WindowTracker::UpdateVisibility(HWND hwnd, bool visible) {
     if (it == m_tracked.end()) return;
     it->second.visible = visible;
     if (visible) {
-        RepositionOverlay(hwnd);
-        it->second.overlay->Show();
+        RepositionOverlay(hwnd); // shows the overlay unless the window can't be decorated now
     } else {
         it->second.overlay->Hide();
         it->second.border->Hide();
     }
 }
 
+bool WindowTracker::IsDecoratableNow(HWND hwnd) const {
+    // The cheap, state-dependent part of eligibility, re-checked on every reposition: a
+    // window can drop its caption or go full-screen (browser F11, video players) long after
+    // it was first tracked.
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & WS_CAPTION) != WS_CAPTION) return false;
+
+    BOOL cloaked = FALSE;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
+
+    if (!IsZoomed(hwnd)) {
+        // Covering the whole monitor without being maximized = full-screen.
+        RECT wr{};
+        GetWindowRect(hwnd, &wr);
+        MONITORINFO mi{sizeof(MONITORINFO)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
+            wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
+            wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void WindowTracker::RepositionOverlay(HWND hwnd) {
     auto it = m_tracked.find(hwnd);
     if (it == m_tracked.end()) return;
+
+    if (!IsDecoratableNow(hwnd)) {
+        it->second.overlay->Hide();
+        it->second.border->Hide();
+        return;
+    }
 
     PinPosition pos = m_locator.Locate(hwnd);
     if (!pos.valid) {
@@ -258,15 +299,23 @@ void WindowTracker::RepositionOverlay(HWND hwnd) {
     }
 
     UINT dpiValue = dpi::GetDpiForWindowSafe(hwnd);
-    it->second.overlay->MoveTo(pos.rect, dpiValue);
-    if (it->second.visible) it->second.overlay->Show();
+    Tracked& t = it->second;
+    // Follow the window's real state, so a window made topmost some other way (the app's own
+    // "always on top" option, another tool) shows as pinned, and vice versa.
+    t.overlay->SetPinned((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    t.overlay->MoveTo(pos.rect, dpiValue);
 
-    if (it->second.visible && it->second.overlay->IsPinned()) {
-        it->second.border->UpdateForWindow(hwnd, dpiValue);
-        it->second.border->Show();
-    } else {
-        it->second.border->Hide();
-    }
+    bool showBorder = t.visible && t.overlay->IsPinned();
+    if (showBorder) t.border->UpdateForWindow(hwnd, dpiValue);
+
+    // Keep both overlays directly above their own window rather than above everything, so a
+    // window covering this one also covers its pin, exactly as it covers the real buttons.
+    zorder::StackAbove(t.overlay->Handle(), hwnd, t.border->Handle());
+    if (showBorder) zorder::StackAbove(t.border->Handle(), hwnd, t.overlay->Handle());
+
+    if (t.visible) t.overlay->Show();
+    if (showBorder) t.border->Show();
+    else t.border->Hide();
 }
 
 void WindowTracker::ToggleWindow(HWND hwnd) {

@@ -20,4 +20,6 @@ public:
 
 private:
     HWND m_hwnd = nullptr;
+    RECT m_paintedRect{0, 0, 0, 0};
+    unsigned m_paintedKey = ~0u;
 };

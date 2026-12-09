@@ -1,13 +1,20 @@
 #pragma once
 #include <windows.h>
+#include <unordered_map>
 
 struct PinPosition {
     RECT rect{0, 0, 0, 0}; // full button-cell rect, same size as the minimize button's own
     bool valid = false;
 };
 
-// Finds where the pin overlay should sit next to a window's minimize button, preferring
-// UI Automation and falling back to a geometric estimate when that fails.
+// Finds where the pin overlay should sit next to a window's minimize button.
+//
+// The caption buttons are found with a pruned UI Automation walk of just the window's
+// top-right corner (never the whole tree, which for browsers would include page content),
+// identified by layout rather than by their localized names, and the result is cached
+// relative to the window's top-right corner. Moving a window therefore costs no UIA calls;
+// UIA is re-queried only when the size, DPI or maximized state changes, or occasionally to
+// revalidate. A DPI-aware geometric estimate is used when UIA has nothing usable.
 class ButtonLocator {
 public:
     ButtonLocator();
@@ -15,10 +22,25 @@ public:
 
     bool Init();
     PinPosition Locate(HWND target);
+    void Forget(HWND target);
 
 private:
-    bool TryUIAutomation(HWND target, RECT& outRect);
-    RECT GeometricFallback(HWND target);
+    struct Cached {
+        // Pin cell relative to the visible frame: left/right measured back from frame.right,
+        // top/bottom down from frame.top (caption buttons are anchored top-right).
+        LONG fromRightL = 0, fromRightR = 0, fromTopT = 0, fromTopB = 0;
+        LONG frameW = 0, frameH = 0;
+        UINT dpi = 0;
+        bool zoomed = false;
+        bool fromUia = false;
+        ULONGLONG queriedAt = 0;
+    };
 
-    void* m_uia = nullptr; // IUIAutomation*, kept as void* to avoid pulling uiautomation.h into callers
+    bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin);
+    RECT GeometricMinimize(HWND target, const RECT& frame, UINT dpi);
+
+    void* m_uia = nullptr;          // IUIAutomation*
+    void* m_cacheRequest = nullptr; // IUIAutomationCacheRequest*
+    void* m_walker = nullptr;       // IUIAutomationTreeWalker*
+    std::unordered_map<HWND, Cached> m_cache;
 };

@@ -2,8 +2,9 @@
 #include <windows.h>
 #include <functional>
 
-// A topmost, non-activating layered window shaped like a real caption-button cell,
-// rendering a pin glyph plus a hover highlight next to a tracked window's minimize button.
+// A non-activating layered window shaped like a real caption-button cell, rendering a pin
+// glyph with the native caption buttons' hover / pressed / inactive looks next to a tracked
+// window's minimize button. The tracker keeps it stacked directly above its target window.
 class PinOverlay {
 public:
     PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND)> onClick);
@@ -18,8 +19,11 @@ public:
     void SetPinned(bool pinned);
     bool IsPinned() const { return m_pinned; }
 
+    // Whether the target is the foreground window (native caption glyphs dim when it isn't).
+    void SetActive(bool active);
+
     // cellRect is the full button-cell in screen coordinates — same size as the real
-    // minimize button's own rect.
+    // minimize button's own rect. Repaints only if something visible changed.
     void MoveTo(RECT cellRect, UINT dpiValue);
     void Show();
     void Hide();
@@ -29,16 +33,27 @@ public:
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-    void Paint();
+    void Paint(bool force);
     void SetHovered(bool hovered);
+    void SetPressed(bool pressed);
+    void UpdateTooltip();
+    bool CursorInside() const;
 
     HWND m_hwnd = nullptr;
+    HWND m_tooltip = nullptr;
     HWND m_target = nullptr;
     bool m_pinned = false;
     bool m_hovered = false;
+    bool m_pressed = false;
+    bool m_active = true;
+    bool m_visible = false;
     std::function<void(HWND)> m_onClick;
 
     RECT m_lastRect{0, 0, 0, 0};
     UINT m_lastDpi = 96;
     bool m_hasPosition = false;
+
+    // What the last Paint() drew, to skip identical repaints from the resync timer.
+    RECT m_paintedRect{0, 0, 0, 0};
+    unsigned m_paintedState = ~0u;
 };

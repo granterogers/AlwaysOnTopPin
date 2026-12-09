@@ -42,7 +42,7 @@ HICON TrayIcon::CreateAppIcon(bool enabled) {
     Graphics g(&bmp);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.Clear(Color(0, 0, 0, 0));
-    DrawPinGlyph(g, size, enabled);
+    DrawPinGlyphColor(g, size, enabled, enabled ? Color(255, 0, 120, 215) : Color(255, 255, 255, 255));
 
     HICON icon = nullptr;
     bmp.GetHICON(&icon);

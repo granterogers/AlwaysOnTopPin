@@ -39,6 +39,8 @@ add_executable(WinPin WIN32
     src/Config.h
     src/dpi_utils.cpp
     src/dpi_utils.h
+    src/ZOrder.cpp
+    src/ZOrder.h
     winpin.rc
 )
 

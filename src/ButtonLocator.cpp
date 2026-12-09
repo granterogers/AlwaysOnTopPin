@@ -5,11 +5,57 @@
 #include <objbase.h>
 #include <oleauto.h>
 #include <uiautomation.h>
+#include <algorithm>
+#include <cstdlib>
 #include <string>
+#include <vector>
+
+namespace {
+
+// How long a UIA result is trusted before it is re-checked even if nothing changed, and how
+// soon a window that fell back to geometry is retried (UIA trees are often built lazily
+// after the window first appears).
+constexpr ULONGLONG kRevalidateMs = 10000;
+constexpr ULONGLONG kRetryFallbackMs = 2000;
+// While a window is being resized, re-query at most this often (the cached top-right-anchored
+// offsets stay correct during a resize, so the pin keeps tracking in between).
+constexpr ULONGLONG kResizeRequeryMs = 300;
+// Upper bound on UIA elements visited per lookup.
+constexpr int kVisitBudget = 300;
+
+struct Candidate {
+    RECT r;
+    bool namedMinimize;
+};
+
+bool Intersects(const RECT& a, const RECT& b) {
+    RECT tmp;
+    return IntersectRect(&tmp, &a, &b) != FALSE;
+}
+
+bool LooksLikeMinimizeName(const wchar_t* s) {
+    if (!s) return false;
+    // English "Minimize" plus the common Latin-script forms (Minimieren, Minimizar, Minimiser,
+    // Minimizza...) and the "Minimize" automation ids some frameworks use. Anything else is
+    // handled by the layout rule below, which needs no names at all.
+    return wcsstr(s, L"inimi") != nullptr || wcsstr(s, L"INIMI") != nullptr;
+}
+
+RECT VisibleFrame(HWND target) {
+    RECT frame{};
+    if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
+        GetWindowRect(target, &frame);
+    }
+    return frame;
+}
+
+} // namespace
 
 ButtonLocator::ButtonLocator() = default;
 
 ButtonLocator::~ButtonLocator() {
+    if (m_walker) reinterpret_cast<IUIAutomationTreeWalker*>(m_walker)->Release();
+    if (m_cacheRequest) reinterpret_cast<IUIAutomationCacheRequest*>(m_cacheRequest)->Release();
     if (m_uia) reinterpret_cast<IUIAutomation*>(m_uia)->Release();
 }
 
@@ -17,78 +63,157 @@ bool ButtonLocator::Init() {
     IUIAutomation* uia = nullptr;
     HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
                                    __uuidof(IUIAutomation), reinterpret_cast<void**>(&uia));
-    if (SUCCEEDED(hr)) {
-        m_uia = uia;
-        return true;
+    if (FAILED(hr) || !uia) return false;
+    m_uia = uia;
+
+    // Fetch everything we look at in the same cross-process round trip as the element itself.
+    IUIAutomationCacheRequest* cr = nullptr;
+    if (SUCCEEDED(uia->CreateCacheRequest(&cr)) && cr) {
+        cr->AddProperty(UIA_BoundingRectanglePropertyId);
+        cr->AddProperty(UIA_ControlTypePropertyId);
+        cr->AddProperty(UIA_NamePropertyId);
+        cr->AddProperty(UIA_AutomationIdPropertyId);
+        m_cacheRequest = cr;
     }
-    return false;
+
+    IUIAutomationTreeWalker* walker = nullptr;
+    if (SUCCEEDED(uia->get_ControlViewWalker(&walker)) && walker) m_walker = walker;
+
+    return m_cacheRequest && m_walker;
 }
 
-bool ButtonLocator::TryUIAutomation(HWND target, RECT& outRect) {
-    if (!m_uia) return false;
+void ButtonLocator::Forget(HWND target) {
+    m_cache.erase(target);
+}
+
+bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin) {
     auto* uia = reinterpret_cast<IUIAutomation*>(m_uia);
+    auto* cr = reinterpret_cast<IUIAutomationCacheRequest*>(m_cacheRequest);
+    auto* walker = reinterpret_cast<IUIAutomationTreeWalker*>(m_walker);
+    if (!uia || !cr || !walker) return false;
+
+    // Only the top-right corner matters: room for close/maximize/minimize plus a couple of
+    // cells, and a bit more than the tallest caption.
+    RECT strip{frame.right - dpi::Scale(46 * 5, dpi), frame.top - dpi::Scale(4, dpi),
+               frame.right + dpi::Scale(4, dpi), frame.top + dpi::Scale(64, dpi)};
 
     IUIAutomationElement* root = nullptr;
-    if (FAILED(uia->ElementFromHandle(target, &root)) || !root) return false;
+    if (FAILED(uia->ElementFromHandleBuildCache(target, cr, &root)) || !root) return false;
 
-    VARIANT v;
-    v.vt = VT_I4;
-    v.lVal = UIA_ButtonControlTypeId;
-    IUIAutomationCondition* cond = nullptr;
-    if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, v, &cond)) || !cond) {
-        root->Release();
-        return false;
-    }
+    std::vector<Candidate> candidates;
+    int budget = kVisitBudget;
 
-    IUIAutomationElementArray* found = nullptr;
-    HRESULT hr = root->FindAll(TreeScope_Descendants, cond, &found);
-    cond->Release();
-    root->Release();
-    if (FAILED(hr) || !found) return false;
+    // Depth-first walk that only descends into elements overlapping the strip, so page
+    // content, editors and side panels are never touched.
+    struct Walker {
+        IUIAutomationTreeWalker* walker;
+        IUIAutomationCacheRequest* cr;
+        const RECT& strip;
+        const RECT& frame;
+        UINT dpi;
+        std::vector<Candidate>& out;
+        int& budget;
 
-    bool matched = false;
-    int count = 0;
-    found->get_Length(&count);
-    for (int i = 0; i < count && !matched; ++i) {
-        IUIAutomationElement* elem = nullptr;
-        if (FAILED(found->GetElement(i, &elem)) || !elem) continue;
+        void Consider(IUIAutomationElement* e, const RECT& r) {
+            int w = r.right - r.left, h = r.bottom - r.top;
+            if (h < dpi::Scale(16, dpi) || h > dpi::Scale(64, dpi)) return;
+            if (w < dpi::Scale(20, dpi) || w > dpi::Scale(90, dpi)) return;
+            if (r.top > frame.top + dpi::Scale(14, dpi)) return;
+            if (r.right > frame.right + dpi::Scale(4, dpi)) return;
 
-        BSTR name = nullptr;
-        elem->get_CurrentName(&name);
-        std::wstring nameStr = name ? name : L"";
-        if (name) SysFreeString(name);
-
-        if (nameStr.find(L"Minimize") != std::wstring::npos) {
-            RECT r{};
-            if (SUCCEEDED(elem->get_CurrentBoundingRectangle(&r)) && r.right > r.left && r.bottom > r.top) {
-                outRect = r;
-                matched = true;
+            bool named = false;
+            BSTR name = nullptr;
+            if (SUCCEEDED(e->get_CachedName(&name)) && name) {
+                named = LooksLikeMinimizeName(name);
+                SysFreeString(name);
             }
+            if (!named) {
+                BSTR id = nullptr;
+                if (SUCCEEDED(e->get_CachedAutomationId(&id)) && id) {
+                    named = LooksLikeMinimizeName(id);
+                    SysFreeString(id);
+                }
+            }
+            out.push_back({r, named});
         }
-        elem->Release();
+
+        void Walk(IUIAutomationElement* parent, int depth) {
+            IUIAutomationElement* child = nullptr;
+            walker->GetFirstChildElementBuildCache(parent, cr, &child);
+            while (child && budget-- > 0) {
+                RECT r{};
+                child->get_CachedBoundingRectangle(&r);
+                bool empty = r.right <= r.left || r.bottom <= r.top;
+                if (!empty && Intersects(r, strip)) {
+                    CONTROLTYPEID type = 0;
+                    child->get_CachedControlType(&type);
+                    if (type == UIA_ButtonControlTypeId) {
+                        Consider(child, r);
+                    } else if (depth < 16) {
+                        Walk(child, depth + 1);
+                    }
+                } else if (empty && depth < 3) {
+                    // Some frameworks report empty bounds for structural containers near the root.
+                    Walk(child, depth + 1);
+                }
+                IUIAutomationElement* next = nullptr;
+                walker->GetNextSiblingElementBuildCache(child, cr, &next);
+                child->Release();
+                child = next;
+            }
+            if (child) child->Release();
+        }
+    } w{walker, cr, strip, frame, dpi, candidates, budget};
+
+    w.Walk(root, 0);
+    root->Release();
+    if (candidates.empty()) return false;
+
+    // 1) A button that says it is minimize (rightmost if several).
+    const Candidate* best = nullptr;
+    for (const auto& c : candidates) {
+        if (c.namedMinimize && (!best || c.r.right > best->r.right)) best = &c;
+    }
+    if (best) {
+        outMin = best->r;
+        return true;
     }
 
-    found->Release();
-    return matched;
+    // 2) Layout: the caption buttons are a run of equal cells flush with the right edge
+    //    (close, maximize, minimize from the right). Take the run's third cell, or its last if
+    //    shorter — a close-only window then gets the pin beside close.
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) { return a.r.right > b.r.right; });
+    const RECT& first = candidates.front().r;
+    if (first.right < frame.right - dpi::Scale(8, dpi)) return false;
+
+    const int tol = dpi::Scale(3, dpi);
+    RECT run = first;
+    int runLen = 1;
+    for (size_t i = 1; i < candidates.size() && runLen < 3; ++i) {
+        const RECT& c = candidates[i].r;
+        bool adjacent = std::abs(c.right - run.left) <= tol;
+        bool sameSize = std::abs((c.bottom - c.top) - (first.bottom - first.top)) <= tol &&
+                        std::abs((c.right - c.left) - (first.right - first.left)) <= tol * 2;
+        if (adjacent && sameSize) {
+            run = c;
+            ++runLen;
+        }
+    }
+    outMin = run;
+    return true;
 }
 
-RECT ButtonLocator::GeometricFallback(HWND target) {
-    // Anchor on the *visible* frame (DWM extended bounds) rather than GetWindowRect, which
-    // includes the invisible resize border. Caption buttons are flush with its right edge.
-    RECT frame{};
-    if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
-        GetWindowRect(target, &frame);
-    }
-
-    // Effective on-screen DPI (the monitor's, for DPI-unaware windows).
-    UINT dpiValue = dpi::GetDpiForWindowSafe(target);
-
-    // Standard Windows 10/11 caption buttons are 46 logical px wide and span the title bar
-    // (caption + top frame, which is what SM_CYCAPTION + frame metrics add up to).
+RECT ButtonLocator::GeometricMinimize(HWND target, const RECT& frame, UINT dpiValue) {
+    // Standard Windows 10/11 caption buttons are 46 logical px wide, flush with the visible
+    // frame's right edge, and span the caption plus the top frame (only the caption when the
+    // window is maximized, as the frame is then off-screen).
     int btnW = dpi::Scale(46, dpiValue);
-    int btnH = GetSystemMetricsForDpi(SM_CYCAPTION, dpiValue) +
-               GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpiValue) +
-               GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpiValue);
+    int btnH = GetSystemMetricsForDpi(SM_CYCAPTION, dpiValue);
+    if (!IsZoomed(target)) {
+        btnH += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpiValue) +
+                GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpiValue);
+    }
 
     // Close is always present; minimize + maximize are present (possibly disabled) when the
     // window has either box. The leftmost caption button is therefore 1 or 3 cells in.
@@ -105,20 +230,55 @@ RECT ButtonLocator::GeometricFallback(HWND target) {
 
 PinPosition ButtonLocator::Locate(HWND target) {
     PinPosition pos;
-    RECT btnRect{};
-    if (!TryUIAutomation(target, btnRect)) {
-        btnRect = GeometricFallback(target);
+    RECT frame = VisibleFrame(target);
+    if (frame.right <= frame.left || frame.bottom <= frame.top) return pos;
+
+    // Effective on-screen DPI (the monitor's, for DPI-unaware windows).
+    UINT dpiValue = dpi::GetDpiForWindowSafe(target);
+    bool zoomed = IsZoomed(target) != FALSE;
+    LONG frameW = frame.right - frame.left, frameH = frame.bottom - frame.top;
+    ULONGLONG now = GetTickCount64();
+
+    auto it = m_cache.find(target);
+    bool query = true;
+    if (it != m_cache.end()) {
+        const Cached& c = it->second;
+        ULONGLONG age = now - c.queriedAt;
+        bool layoutChanged = c.dpi != dpiValue || c.zoomed != zoomed;
+        bool resized = c.frameW != frameW || c.frameH != frameH;
+        query = layoutChanged || (resized && age >= kResizeRequeryMs) ||
+                age >= (c.fromUia ? kRevalidateMs : kRetryFallbackMs);
+    }
+    // Never block on a hung app: UIA would wait for it. Keep the last known layout.
+    if (query && it != m_cache.end() && IsHungAppWindow(target)) query = false;
+
+    if (query) {
+        RECT minRect{};
+        bool fromUia = !IsHungAppWindow(target) && FindMinimizeViaUia(target, frame, dpiValue, minRect);
+        if (!fromUia) minRect = GeometricMinimize(target, frame, dpiValue);
+
+        // The pin is a real button cell: same size as minimize, immediately to its left with
+        // no gap, exactly like the native caption buttons sit against each other.
+        LONG cellW = minRect.right - minRect.left;
+        Cached c;
+        c.fromRightR = frame.right - minRect.left;
+        c.fromRightL = c.fromRightR + cellW;
+        c.fromTopT = minRect.top - frame.top;
+        c.fromTopB = minRect.bottom - frame.top;
+        c.frameW = frameW;
+        c.frameH = frameH;
+        c.dpi = dpiValue;
+        c.zoomed = zoomed;
+        c.fromUia = fromUia;
+        c.queriedAt = now;
+        it = m_cache.insert_or_assign(target, c).first;
     }
 
-    // Make the pin a real button-cell: same width/height as minimize's own, sitting
-    // immediately to its left with zero gap — exactly how the standard caption buttons
-    // sit edge-to-edge against each other. This guarantees no overlap with minimize's
-    // own hit zone and gives the pin the same click-target size as a real button.
-    int buttonWidth = btnRect.right - btnRect.left;
-    pos.rect.right = btnRect.left;
-    pos.rect.left = btnRect.left - buttonWidth;
-    pos.rect.top = btnRect.top;
-    pos.rect.bottom = btnRect.bottom;
-    pos.valid = true;
+    const Cached& c = it->second;
+    pos.rect.left = frame.right - c.fromRightL;
+    pos.rect.right = frame.right - c.fromRightR;
+    pos.rect.top = frame.top + c.fromTopT;
+    pos.rect.bottom = frame.top + c.fromTopB;
+    pos.valid = pos.rect.right > pos.rect.left && pos.rect.bottom > pos.rect.top;
     return pos;
 }

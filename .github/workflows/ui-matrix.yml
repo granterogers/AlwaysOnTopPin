@@ -16,9 +16,11 @@ jobs:
         # scale: 0 = 100 %, 1 = 125 %. build: current = this commit, baseline = v1.0.0 sources
         # (same harness) for before/after comparisons.
         include:
+          - { os: windows-2025, scale: 1, build: current }
+          - { os: windows-2025, scale: 0, build: current }
+          - { os: windows-2022, scale: 1, build: current }
+          - { os: windows-2022, scale: 0, build: current }
           - { os: windows-2025, scale: 1, build: baseline }
-          - { os: windows-2025, scale: 0, build: baseline }
-          - { os: windows-2022, scale: 1, build: baseline }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

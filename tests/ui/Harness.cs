@@ -120,6 +120,8 @@ public static class H {
 
     // First visible captioned top-level window whose process name and/or title/class match.
     public static IntPtr Find(string procName, string titleRegex, string classRegex) {
+        // PowerShell passes $null to a string parameter as "".
+        if (procName == "") procName = null; if (titleRegex == "") titleRegex = null; if (classRegex == "") classRegex = null;
         foreach (var h in TopLevel(true)) {
             if ((Style(h) & 0x00C00000L) != 0x00C00000L) continue;
             if (procName != null) {
@@ -155,6 +157,19 @@ public static class H {
         Thread.Sleep(300);
     }
     static uint _dummy;
+
+    // Minimize every captioned top-level window that exists now (runner consoles, dialogs left
+    // over from image provisioning) so they can't cover the windows under test.
+    public static int ClearDesktop() {
+        int n = 0;
+        foreach (var h in TopLevel(true)) {
+            if ((Style(h) & 0x00C00000L) != 0x00C00000L) continue;
+            string c = ClassOf(h); if (c == "WinPinOverlayWnd" || c == "WinPinBorderWnd") continue;
+            ShowWindow(h, 6); n++;
+        }
+        return n;
+    }
+    public static bool IsForeground(IntPtr h) { return GetForegroundWindow() == h; }
 
     public static void Place(IntPtr h, int x, int y, int w, int hh) {
         if (IsZoomed(h) || IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(400); }
@@ -240,7 +255,7 @@ public static class H {
             RECT r; GetWindowRect(o, out r);
             if (r.Right - r.Left <= 1) continue;
             long dx = f.Right - r.Right, dy = r.Top - f.Top;
-            if (dx < -4 || dx > 400 || Math.Abs(dy) > 40) continue;
+            if (dx < -4 || dx > 400 || dy < -3 || dy > 40) continue;
             long d = dx * dx + dy * dy * 4;
             if (d < bestD) { bestD = d; best = r; }
         }

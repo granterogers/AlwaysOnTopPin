@@ -36,6 +36,8 @@ Log "Primary screen $($screen.Width)x$($screen.Height), DPI $([H]::PrimaryDpi())
 $os = Get-CimInstance Win32_OperatingSystem
 Log "OS: $($os.Caption) $($os.Version)"
 
+Log "Minimized $([H]::ClearDesktop()) pre-existing windows"
+Start-Sleep 1
 # Desktop baseline screenshot, before anything is launched.
 [H]::Shot(0, 0, $screen.Width, $screen.Height, "$Out\00-desktop.png", 1)
 
@@ -135,6 +137,8 @@ foreach ($s in $scenarios) {
         $r.style = '0x{0:X}' -f [H]::Style($h); $r.exstyle = '0x{0:X}' -f [H]::ExStyle($h)
         Start-Sleep 1
         [H]::Place($h, 120, 120, 900, 560); [H]::Activate($h); Settle
+        if (-not [H]::IsForeground($h)) { [H]::Activate($h); Settle }
+        $r.foreground = [H]::IsForeground($h)
         [H]::MoveMouse(10, $screen.Height - 300); Settle
 
         $r.normal = Measure-Pin $h 'normal'

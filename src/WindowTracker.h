@@ -44,10 +44,12 @@ private:
 
     void HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild);
     void ConsiderWindow(HWND hwnd);
-    void ReclaimTopmostForAll();
+    void RestackAll();
+    void SetForeground(HWND hwnd);
     bool IsDuplicateOfTracked(HWND hwnd) const;
 
     bool IsEligible(HWND hwnd) const;
+    bool IsDecoratableNow(HWND hwnd) const;
     void AddWindow(HWND hwnd);
     void RemoveWindow(HWND hwnd);
     void UpdateVisibility(HWND hwnd, bool visible);
@@ -66,6 +68,7 @@ private:
     HWINEVENTHOOK m_hookLocation = nullptr;
     HWINEVENTHOOK m_hookForeground = nullptr;
 
+    HWND m_foreground = nullptr;
     bool m_enabled = true;
     bool m_elevationNoticeShown = false;
 
