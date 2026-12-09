@@ -42,6 +42,71 @@ bool LooksLikeMinimizeName(const wchar_t* s) {
     return wcsstr(s, L"inimi") != nullptr || wcsstr(s, L"INIMI") != nullptr;
 }
 
+// ---- WM_NCHITTEST probing ---------------------------------------------------------------
+// Apps that draw their own title bar still tell Windows where their caption buttons are by
+// answering WM_NCHITTEST with HTMINBUTTON / HTMAXBUTTON / HTCLOSE (that is what snap layouts
+// rely on). It is the app's own, locale-independent answer, so it is used to check, and when
+// needed correct, what UI Automation reports (Firefox's UIA bounds for its caption buttons
+// are wrong, for example).
+
+// Hit-test code at a physical screen point, or -1 if the window didn't answer promptly.
+int HitTest(HWND target, int x, int y) {
+    DWORD_PTR result = 0;
+    LPARAM lp = MAKELPARAM(static_cast<WORD>(static_cast<SHORT>(x)), static_cast<WORD>(static_cast<SHORT>(y)));
+    if (!SendMessageTimeoutW(target, WM_NCHITTEST, 0, lp, SMTO_ABORTIFHUNG, 100, &result)) return -1;
+    return static_cast<int>(static_cast<LRESULT>(result));
+}
+
+// Hit-test coordinates are only meaningful without DPI virtualization in between, i.e. for
+// windows that see physical pixels (per-monitor aware, or anything at 96 DPI).
+bool CanHitTest(HWND target) {
+    DPI_AWARENESS_CONTEXT ctx = GetWindowDpiAwarenessContext(target);
+    DPI_AWARENESS awareness = ctx ? GetAwarenessFromDpiAwarenessContext(ctx) : DPI_AWARENESS_INVALID;
+    if (awareness == DPI_AWARENESS_PER_MONITOR_AWARE) return true;
+    return dpi::GetDpiForWindowSafe(target) == 96;
+}
+
+// Scans the caption row for the run of 'code' nearest the right edge and measures its full
+// extent. Returns false if the window never answers with that code there.
+bool HitTestButton(HWND target, const RECT& frame, UINT dpi, int code, RECT& out) {
+    const int y = frame.top + dpi::Scale(10, dpi);
+    const int xEnd = frame.right - dpi::Scale(46 * 4 + 8, dpi);
+    int right = -1, left = -1;
+    for (int x = frame.right - 1; x >= xEnd; --x) {
+        int ht = HitTest(target, x, y);
+        if (ht == -1) return false;
+        if (ht == code) {
+            if (right < 0) right = x + 1;
+            left = x;
+        } else if (right >= 0) {
+            break; // end of the run
+        }
+    }
+    if (right < 0) return false;
+
+    // Vertical extent at the run's centre. The very top rows usually answer HTTOP (resize
+    // edge) even though the button is drawn from the frame's top, so snap to the top there.
+    const int cx = (left + right) / 2;
+    int top = -1, bottom = -1;
+    for (int yy = frame.top; yy < frame.top + dpi::Scale(72, dpi); ++yy) {
+        int ht = HitTest(target, cx, yy);
+        if (ht == -1) return false;
+        if (ht == code) {
+            if (top < 0) top = yy;
+            bottom = yy + 1;
+        } else if (top >= 0) {
+            break;
+        }
+    }
+    if (top < 0) return false;
+    if (top - frame.top <= dpi::Scale(6, dpi)) top = frame.top;
+
+    int w = right - left, h = bottom - top;
+    if (w < dpi::Scale(16, dpi) || w > dpi::Scale(90, dpi) || h < dpi::Scale(14, dpi) || h > dpi::Scale(72, dpi)) return false;
+    out = RECT{left, top, right, bottom};
+    return true;
+}
+
 RECT VisibleFrame(HWND target) {
     RECT frame{};
     if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
@@ -224,6 +289,51 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
     return true;
 }
 
+bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, std::wstring* trace) {
+    RECT uiaRect{};
+    bool uiaOk = FindMinimizeViaUia(target, frame, dpi, uiaRect, trace);
+    bool hitTestable = CanHitTest(target);
+
+    if (uiaOk) {
+        if (!hitTestable) {
+            outMin = uiaRect;
+            return true;
+        }
+        // Accept UIA's answer when the window agrees it is the minimize button (or doesn't
+        // answer). Otherwise look for the window's own minimize button along the caption row.
+        int cx = (uiaRect.left + uiaRect.right) / 2, cy = (uiaRect.top + uiaRect.bottom) / 2;
+        int ht = HitTest(target, cx, cy);
+        if (ht == HTMINBUTTON || ht == -1) {
+            if (trace) *trace += L"hit-test confirms uia\n";
+            outMin = uiaRect;
+            return true;
+        }
+        RECT hit{};
+        if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit)) {
+            if (trace) *trace += L"hit-test overrides uia (minimize)\n";
+            outMin = hit;
+            return true;
+        }
+        // No minimize per hit-testing: a close-only window (UIA picked close), or a title bar
+        // that doesn't report its buttons through hit-testing. Either way UIA stands.
+        if (trace) *trace += L"no minimize via hit-test; keeping uia\n";
+        outMin = uiaRect;
+        return true;
+    }
+
+    // No usable UIA answer: ask the window directly.
+    if (hitTestable) {
+        RECT hit{};
+        if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit) ||
+            HitTestButton(target, frame, dpi, HTCLOSE, hit)) {
+            if (trace) *trace += L"hit-test only\n";
+            outMin = hit;
+            return true;
+        }
+    }
+    return false;
+}
+
 RECT ButtonLocator::GeometricMinimize(HWND target, const RECT& frame, UINT dpiValue) {
     // Standard Windows 10/11 caption buttons are 46 logical px wide, flush with the visible
     // frame's right edge, and span the caption plus the top frame (only the caption when the
@@ -274,8 +384,9 @@ PinPosition ButtonLocator::Locate(HWND target) {
 
     if (query) {
         RECT minRect{};
-        bool fromUia = !IsHungAppWindow(target) && FindMinimizeViaUia(target, frame, dpiValue, minRect);
-        if (!fromUia) minRect = GeometricMinimize(target, frame, dpiValue);
+        bool found = !IsHungAppWindow(target) && FindButton(target, frame, dpiValue, minRect);
+        if (!found) minRect = GeometricMinimize(target, frame, dpiValue);
+        bool fromUia = found;
 
         // The pin is a real button cell: same size as minimize, immediately to its left with
         // no gap, exactly like the native caption buttons sit against each other.
@@ -312,8 +423,8 @@ std::wstring ButtonLocator::Describe(HWND target) {
                frame.right - frame.left, frame.bottom - frame.top, dpiValue, IsZoomed(target) ? 1 : 0);
     out += head;
     RECT minRect{};
-    bool ok = FindMinimizeViaUia(target, frame, dpiValue, minRect, &out);
-    swprintf_s(head, L"uia %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
+    bool ok = FindButton(target, frame, dpiValue, minRect, &out);
+    swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
     out += head;
     Forget(target);

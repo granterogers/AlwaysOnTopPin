@@ -23,7 +23,7 @@ function Probe($h, $file) {
     if (-not $Probe) { return $null }
     $txt = & $Probe ('{0:X}' -f $h.ToInt64()) 2>&1 | Out-String
     Set-Content -Path $file -Value $txt -Encoding UTF8
-    return ($txt -split "`n" | Where-Object { $_ -match '^(uia|pin|frame) ' }) -join ' | '
+    return ($txt -split "`n" | Where-Object { $_ -match '^(locate|pin|frame|hit) ' }) -join ' | '
 }
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes, WindowsBase

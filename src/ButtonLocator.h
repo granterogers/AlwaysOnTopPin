@@ -37,12 +37,14 @@ private:
         LONG frameW = 0, frameH = 0;
         UINT dpi = 0;
         bool zoomed = false;
-        bool fromUia = false;
+        bool fromUia = false; // found via UIA / hit-testing rather than estimated
         ULONGLONG queriedAt = 0;
     };
 
     bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
                             std::wstring* trace = nullptr);
+    // UIA, checked (and if needed corrected) by hit-testing; false if neither finds the buttons.
+    bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, std::wstring* trace = nullptr);
     RECT GeometricMinimize(HWND target, const RECT& frame, UINT dpi);
 
     void* m_uia = nullptr;          // IUIAutomation*
