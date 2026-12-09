@@ -1,0 +1,64 @@
+name: Stress test
+
+# Stress test of WinPin on throwaway Windows VMs: 50-window flood, pin/unpin everything, rapid
+# clicking, move/resize/minimize/maximize/z-order storms, ~1,400-window churn, real-app churn,
+# display scale/resolution/theme changes, a hung app, an Explorer restart and a random-use soak,
+# while sampling WinPin's CPU, memory, handles, GDI/USER objects and responsiveness.
+# By default it tests the published release, installed with the real one-line installer.
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'release = install the latest GitHub release with the one-line installer; build = build this commit'
+        type: choice
+        options: [release, build]
+        default: release
+      soak_minutes:
+        description: 'Minutes of random use at the end'
+        default: '10'
+  push:
+    branches: ['claude/**', 'test/**']
+    paths: ['tests/stress/**', '.github/workflows/stress.yml']
+
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, scale: 1 }
+          - { os: windows-2022, scale: 0 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    env:
+      SOURCE: ${{ inputs.source || 'release' }}
+      SOAK: ${{ inputs.soak_minutes || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the latest release (one-line installer)
+        if: env.SOURCE == 'release'
+        shell: powershell
+        run: |
+          irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/install.ps1 | iex
+          $exe = "$env:LOCALAPPDATA\Programs\WinPin\WinPin.exe"
+          "Installed {0}" -f (Get-Item $exe).VersionInfo.ProductVersion
+          Get-Process WinPin | Format-Table Id, Path -AutoSize
+          Add-Content -Path $env:GITHUB_ENV -Value "WINPIN_EXE=$exe" -Encoding ascii
+
+      - name: Build this commit (scripts\build.bat)
+        if: env.SOURCE == 'build'
+        shell: cmd
+        run: |
+          scripts\build.bat && echo WINPIN_EXE=%CD%\build\WinPin.exe>> %GITHUB_ENV%
+
+      - name: Run stress test
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\stress\run-stress.ps1 -Exe $env:WINPIN_EXE -Out stress-out -ScaleStep ${{ matrix.scale }} -SoakMinutes $env:SOAK
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-${{ matrix.os }}
+          path: stress-out
