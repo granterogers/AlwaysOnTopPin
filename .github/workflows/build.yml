@@ -1,0 +1,25 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build (Release)
+        run: cmake --build build --config Release
+
+      - name: Upload WinPin.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPin-x64
+          path: build/Release/WinPin.exe
+          if-no-files-found: error

@@ -1,0 +1,297 @@
+#include "WindowTracker.h"
+#include "Config.h"
+#include "TopmostToggle.h"
+#include "dpi_utils.h"
+#include <dwmapi.h>
+#include <string>
+#include <cstdlib>
+
+WindowTracker* WindowTracker::s_instance = nullptr;
+
+WindowTracker::WindowTracker(HINSTANCE hInstance, Config& config) : m_hInstance(hInstance), m_config(config) {
+    s_instance = this;
+}
+
+WindowTracker::~WindowTracker() {
+    Stop();
+    if (s_instance == this) s_instance = nullptr;
+}
+
+void WindowTracker::Start() {
+    m_locator.Init();
+
+    m_hookLifecycle = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, nullptr,
+                                       &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
+    m_hookMinimize = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr,
+                                      &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
+    m_hookLocation = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+                                      &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
+    m_hookForeground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                                        &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
+
+    RescanAll();
+}
+
+void WindowTracker::Stop() {
+    if (m_hookLifecycle) { UnhookWinEvent(m_hookLifecycle); m_hookLifecycle = nullptr; }
+    if (m_hookMinimize) { UnhookWinEvent(m_hookMinimize); m_hookMinimize = nullptr; }
+    if (m_hookLocation) { UnhookWinEvent(m_hookLocation); m_hookLocation = nullptr; }
+    if (m_hookForeground) { UnhookWinEvent(m_hookForeground); m_hookForeground = nullptr; }
+
+    m_tracked.clear();
+    m_overlayHwnds.clear();
+}
+
+void WindowTracker::SetEnabled(bool enabled) {
+    if (m_enabled == enabled) return;
+    m_enabled = enabled;
+
+    if (!enabled) {
+        for (auto& [hwnd, tracked] : m_tracked) tracked.overlay->Hide();
+    } else {
+        RescanAll();
+    }
+}
+
+void WindowTracker::RescanAll() {
+    // Drop anything that's no longer eligible (e.g. it was just added to the exclusion list).
+    for (auto it = m_tracked.begin(); it != m_tracked.end();) {
+        HWND hwnd = it->first;
+        if (!IsEligible(hwnd)) {
+            m_overlayHwnds.erase(it->second.overlay->Handle());
+            it = m_tracked.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (!m_enabled) return;
+
+    EnumWindows(&WindowTracker::EnumWindowsProcThunk, reinterpret_cast<LPARAM>(this));
+}
+
+void WindowTracker::ReclaimTopmostForAll() {
+    for (auto& [hwnd, tracked] : m_tracked) {
+        if (tracked.visible) RepositionOverlay(hwnd);
+    }
+}
+
+void WindowTracker::OnTimerTick() {
+    if (!m_enabled) return;
+    for (auto& [hwnd, tracked] : m_tracked) {
+        if (tracked.visible) RepositionOverlay(hwnd);
+    }
+}
+
+BOOL CALLBACK WindowTracker::EnumWindowsProcThunk(HWND hwnd, LPARAM lParam) {
+    auto* self = reinterpret_cast<WindowTracker*>(lParam);
+    self->ConsiderWindow(hwnd);
+    return TRUE;
+}
+
+bool WindowTracker::IsDuplicateOfTracked(HWND hwnd) const {
+    // Some apps (WebView2-hosted panels in particular) spin up a second top-level HWND
+    // with the exact same bounds as the one the user actually sees, which would otherwise
+    // earn its own, visually overlapping pin. Treat near-identical bounds as one window.
+    RECT r{};
+    if (!GetWindowRect(hwnd, &r)) return false;
+    for (const auto& [trackedHwnd, tracked] : m_tracked) {
+        if (trackedHwnd == hwnd) continue;
+        RECT tr{};
+        if (!GetWindowRect(trackedHwnd, &tr)) continue;
+        if (std::abs(r.left - tr.left) <= 2 && std::abs(r.top - tr.top) <= 2 &&
+            std::abs(r.right - tr.right) <= 2 && std::abs(r.bottom - tr.bottom) <= 2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void WindowTracker::ConsiderWindow(HWND hwnd) {
+    if (!IsEligible(hwnd)) return;
+    if (!m_tracked.count(hwnd)) {
+        if (IsDuplicateOfTracked(hwnd)) return;
+        AddWindow(hwnd);
+    }
+    UpdateVisibility(hwnd, true);
+    RepositionOverlay(hwnd);
+}
+
+void CALLBACK WindowTracker::WinEventProcThunk(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
+                                                LONG idChild, DWORD, DWORD) {
+    if (s_instance) s_instance->HandleEvent(event, hwnd, idObject, idChild);
+}
+
+void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild) {
+    if (!m_enabled) return;
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
+    if (m_overlayHwnds.count(hwnd)) return; // ignore feedback from our own overlays moving
+
+    switch (event) {
+        case EVENT_OBJECT_CREATE:
+        case EVENT_OBJECT_SHOW:
+        case EVENT_SYSTEM_MINIMIZEEND:
+            ConsiderWindow(hwnd);
+            break;
+
+        case EVENT_SYSTEM_FOREGROUND:
+            // Whatever just came to the foreground may have jumped above our overlays in
+            // the topmost band (this is exactly how a pin's click target can end up buried
+            // under an unrelated window) — reclaim topmost for everything visible right now,
+            // not just the newly-foregrounded window's own overlay.
+            ConsiderWindow(hwnd);
+            ReclaimTopmostForAll();
+            break;
+
+        case EVENT_OBJECT_DESTROY:
+            RemoveWindow(hwnd);
+            break;
+
+        case EVENT_OBJECT_HIDE:
+        case EVENT_SYSTEM_MINIMIZESTART:
+            if (m_tracked.count(hwnd)) UpdateVisibility(hwnd, false);
+            break;
+
+        case EVENT_OBJECT_LOCATIONCHANGE:
+            if (m_tracked.count(hwnd) && m_tracked[hwnd].visible) RepositionOverlay(hwnd);
+            break;
+    }
+}
+
+bool WindowTracker::IsEligible(HWND hwnd) const {
+    if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) return false;
+    if (hwnd == GetShellWindow()) return false;
+
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (!(style & WS_CAPTION)) return false;
+
+    BOOL cloaked = FALSE;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
+
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr) || wr.right <= wr.left || wr.bottom <= wr.top) return false;
+
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (GetMonitorInfo(mon, &mi)) {
+        bool matchesMonitor = wr.left == mi.rcMonitor.left && wr.top == mi.rcMonitor.top &&
+                               wr.right == mi.rcMonitor.right && wr.bottom == mi.rcMonitor.bottom;
+        if (matchesMonitor && !(style & WS_CAPTION)) return false;
+    }
+
+    wchar_t cls[256] = {};
+    GetClassNameW(hwnd, cls, 256);
+    static const wchar_t* kExcludedClasses[] = {
+        L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"Progman", L"WorkerW",
+        PinOverlay::ClassName(), BorderOverlay::ClassName(),
+    };
+    for (auto* excluded : kExcludedClasses) {
+        if (wcscmp(cls, excluded) == 0) return false;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid) {
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (hProc) {
+            wchar_t exePath[MAX_PATH] = {};
+            DWORD size = MAX_PATH;
+            if (QueryFullProcessImageNameW(hProc, 0, exePath, &size)) {
+                std::wstring exeName = exePath;
+                size_t pos = exeName.find_last_of(L"\\/");
+                if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
+                if (m_config.IsExcluded(exeName)) {
+                    CloseHandle(hProc);
+                    return false;
+                }
+            }
+            CloseHandle(hProc);
+        }
+    }
+
+    return true;
+}
+
+void WindowTracker::AddWindow(HWND hwnd) {
+    Tracked tracked;
+    tracked.overlay = std::make_unique<PinOverlay>(m_hInstance, hwnd, [this](HWND t) { ToggleWindow(t); });
+    tracked.border = std::make_unique<BorderOverlay>(m_hInstance);
+
+    LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    tracked.overlay->SetPinned((exStyle & WS_EX_TOPMOST) != 0);
+
+    m_overlayHwnds.insert(tracked.overlay->Handle());
+    m_overlayHwnds.insert(tracked.border->Handle());
+    m_tracked.emplace(hwnd, std::move(tracked));
+}
+
+void WindowTracker::RemoveWindow(HWND hwnd) {
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) return;
+    m_overlayHwnds.erase(it->second.overlay->Handle());
+    m_overlayHwnds.erase(it->second.border->Handle());
+    m_tracked.erase(it);
+}
+
+void WindowTracker::UpdateVisibility(HWND hwnd, bool visible) {
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) return;
+    it->second.visible = visible;
+    if (visible) {
+        RepositionOverlay(hwnd);
+        it->second.overlay->Show();
+    } else {
+        it->second.overlay->Hide();
+        it->second.border->Hide();
+    }
+}
+
+void WindowTracker::RepositionOverlay(HWND hwnd) {
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) return;
+
+    PinPosition pos = m_locator.Locate(hwnd);
+    if (!pos.valid) {
+        it->second.overlay->Hide();
+        it->second.border->Hide();
+        return;
+    }
+
+    UINT dpiValue = dpi::GetDpiForWindowSafe(hwnd);
+    it->second.overlay->MoveTo(pos.rect, dpiValue);
+    if (it->second.visible) it->second.overlay->Show();
+
+    if (it->second.visible && it->second.overlay->IsPinned()) {
+        it->second.border->UpdateForWindow(hwnd, dpiValue);
+        it->second.border->Show();
+    } else {
+        it->second.border->Hide();
+    }
+}
+
+void WindowTracker::ToggleWindow(HWND hwnd) {
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) return;
+
+    bool wasPinned = it->second.overlay->IsPinned();
+    ToggleResult result = TopmostToggle::Toggle(hwnd, wasPinned);
+
+    switch (result) {
+        case ToggleResult::NowTopmost:
+            it->second.overlay->SetPinned(true);
+            RepositionOverlay(hwnd);
+            break;
+        case ToggleResult::NowNormal:
+            it->second.overlay->SetPinned(false);
+            RepositionOverlay(hwnd);
+            break;
+        case ToggleResult::FailedElevated:
+            if (!m_elevationNoticeShown) {
+                m_elevationNoticeShown = true;
+                if (OnElevationFailure) OnElevationFailure();
+            }
+            break;
+        case ToggleResult::FailedOther:
+            break;
+    }
+}

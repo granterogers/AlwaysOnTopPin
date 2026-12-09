@@ -1,0 +1,13 @@
+# Build output
+build/
+build-*/
+*.obj
+*.pdb
+*.ilk
+*.res
+
+# Per-user runtime file created next to the exe on first run
+winpin.exclude.txt
+
+# Third-party reference artwork used during design; not ours to redistribute
+image-*.png

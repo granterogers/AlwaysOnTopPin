@@ -1,0 +1,110 @@
+#include "TrayIcon.h"
+#include "PinGlyph.h"
+#include <objidl.h>
+#include <gdiplus.h>
+
+namespace {
+constexpr UINT_PTR kTrayIconId = 1;
+
+enum MenuId {
+    kMenuToggleEnabled = 1001,
+    kMenuToggleStartup,
+    kMenuEditExclusions,
+    kMenuReloadExclusions,
+    kMenuAbout,
+    kMenuExit,
+};
+}
+
+TrayIcon::TrayIcon(HWND ownerWnd, HINSTANCE hInstance) : m_owner(ownerWnd), m_hInstance(hInstance) {
+    m_iconEnabled = CreateAppIcon(true);
+    m_iconDisabled = CreateAppIcon(false);
+
+    m_nid.cbSize = sizeof(m_nid);
+    m_nid.hWnd = m_owner;
+    m_nid.uID = kTrayIconId;
+    m_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    m_nid.uCallbackMessage = WM_WINPIN_TRAYICON;
+    m_nid.hIcon = m_iconEnabled;
+    wcsncpy_s(m_nid.szTip, L"WinPin", _TRUNCATE);
+}
+
+TrayIcon::~TrayIcon() {
+    Remove();
+    if (m_iconEnabled) DestroyIcon(m_iconEnabled);
+    if (m_iconDisabled) DestroyIcon(m_iconDisabled);
+}
+
+HICON TrayIcon::CreateAppIcon(bool enabled) {
+    using namespace Gdiplus;
+    const int size = 32;
+    Bitmap bmp(size, size, PixelFormat32bppPARGB);
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.Clear(Color(0, 0, 0, 0));
+    DrawPinGlyph(g, size, enabled);
+
+    HICON icon = nullptr;
+    bmp.GetHICON(&icon);
+    return icon;
+}
+
+void TrayIcon::Show() {
+    Shell_NotifyIconW(m_shown ? NIM_MODIFY : NIM_ADD, &m_nid);
+    m_shown = true;
+}
+
+void TrayIcon::Remove() {
+    if (m_shown) {
+        Shell_NotifyIconW(NIM_DELETE, &m_nid);
+        m_shown = false;
+    }
+}
+
+void TrayIcon::HandleTrayMessage(LPARAM lParam) {
+    UINT mouseMsg = LOWORD(lParam);
+    if ((mouseMsg == WM_RBUTTONUP || mouseMsg == WM_LBUTTONUP || mouseMsg == WM_CONTEXTMENU) && OnRequestMenu) {
+        OnRequestMenu();
+    }
+}
+
+void TrayIcon::ShowContextMenu(bool enabled, bool startupEnabled) {
+    POINT pt{};
+    GetCursorPos(&pt);
+
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : 0), kMenuToggleEnabled,
+                enabled ? L"Disable Pin Overlays" : L"Enable Pin Overlays");
+    AppendMenuW(menu, MF_STRING | (startupEnabled ? MF_CHECKED : 0), kMenuToggleStartup, L"Run at Startup");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuEditExclusions, L"Edit Exclusion List...");
+    AppendMenuW(menu, MF_STRING, kMenuReloadExclusions, L"Reload Exclusions");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kMenuAbout, L"About WinPin");
+    AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
+
+    // Required so the menu dismisses correctly when the user clicks away (MSDN NOTIFYICON sample).
+    SetForegroundWindow(m_owner);
+    int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, m_owner, nullptr);
+    PostMessageW(m_owner, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    if (!cmd || !OnCommand) return;
+    switch (cmd) {
+        case kMenuToggleEnabled: OnCommand(TrayCommand::ToggleEnabled); break;
+        case kMenuToggleStartup: OnCommand(TrayCommand::ToggleStartup); break;
+        case kMenuEditExclusions: OnCommand(TrayCommand::EditExclusions); break;
+        case kMenuReloadExclusions: OnCommand(TrayCommand::ReloadExclusions); break;
+        case kMenuAbout: OnCommand(TrayCommand::About); break;
+        case kMenuExit: OnCommand(TrayCommand::Exit); break;
+    }
+}
+
+void TrayIcon::NotifyBalloon(const std::wstring& title, const std::wstring& message) {
+    NOTIFYICONDATAW nid = m_nid;
+    nid.uFlags = NIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, message.c_str(), _TRUNCATE);
+    nid.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
