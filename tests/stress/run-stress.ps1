@@ -194,6 +194,45 @@ TryClick 'same copy after a display scale change'
 EndPhase
 }
 
+# ---------------------------------------------------------------- 2c. click reliability against time since the window was focused
+# For a farm window and a standalone window in its own process (like the UI matrix uses):
+# focus it, wait, then click its pin; record whether the pin was on top of its window at that
+# moment and whether the click toggled it. Then click the pin of a window that is not focused.
+if (Want @('click-timing')) {
+Phase 'click-timing'
+Start-Process powershell.exe -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', "`"$here\..\ui\TestWindow.ps1`"", '-Kind', 'light', '-Title', '"WPS solo light"') | Out-Null
+$solo = [H]::WaitFind('powershell', '^WPS solo light', $null, 30000)
+[void][S]::SetWindowPos($solo, [IntPtr]::Zero, 600, 420, 760, 420, 0x14)
+Start-Sleep 4
+function PinAbove($h, $o) { $z = [S]::ZOrder(); return ($z.IndexOf($o) -ge 0 -and $z.IndexOf($o) -lt $z.IndexOf($h)) }
+function TimedClick($h, $delayMs, $focus) {
+    if ($focus) { [S]::ActivateFast($h) } else { [S]::ActivateFast($blocker2) }
+    Start-Sleep -Milliseconds $delayMs
+    $o = [S]::PinOf($h); if ($o -eq [IntPtr]::Zero) { return 'no pin' }
+    $c = Center ([S]::Rect($o)); $above = PinAbove $h $o
+    $pt = New-Object H+POINT; $pt.X = $c.X; $pt.Y = $c.Y
+    $under = [S]::ClassOf([H]::GetAncestor([H]::WindowFromPoint($pt), 2))
+    $b = [S]::IsTopmost($h); [H]::Click($c.X, $c.Y); Start-Sleep -Milliseconds 800
+    $ok = [S]::IsTopmost($h) -ne $b
+    if ([S]::IsTopmost($h)) { Start-Sleep 4; [S]::ActivateFast($h); Start-Sleep 3; $o = [S]::PinOf($h); if ($o -ne [IntPtr]::Zero) { $c2 = Center ([S]::Rect($o)); [H]::Click($c2.X, $c2.Y); Start-Sleep -Milliseconds 800 } }
+    if ([S]::IsTopmost($h)) { [void][S]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x13) }
+    return ('{0}{1} (pin above its window: {2}; under the pointer: {3})' -f $(if ($ok) { 'toggled' } else { 'MISSED' }), '', $above, $under)
+}
+$blocker2 = (Grid)[20]
+foreach ($t in @(@{ name = 'farm window'; h = (Grid)[5] }, @{ name = 'standalone window'; h = $solo })) {
+    foreach ($d in 200, 500, 1000, 2000, 4000) {
+        $r = TimedClick $t.h $d $true
+        Info ("{0}, clicked {1} ms after focusing it: {2}" -f $t.name, $d, $r)
+    }
+    foreach ($k in 1..3) {
+        $r = TimedClick $t.h 4000 $false
+        Info ("{0}, not focused (another window focused 4 s earlier), try {1}: {2}" -f $t.name, $k, $r)
+    }
+}
+[H]::PostMessage($solo, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+EndPhase
+}
+
 # ---------------------------------------------------------------- 3. pin and unpin every window
 if (Want @('pin-all')) {
 Phase 'pin-all'
