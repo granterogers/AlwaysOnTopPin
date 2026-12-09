@@ -204,6 +204,11 @@ public static class H {
         sb.AppendFormat("{0}@{1}..{2}", HtName(last), runStart, f.Right - span);
         return sb.ToString();
     }
+    public static string HitAt(IntPtr h, int x, int y) {
+        IntPtr res; IntPtr lp = new IntPtr(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+        if (SendMessageTimeout(h, 0x0084, IntPtr.Zero, lp, 2, 500, out res) == IntPtr.Zero) return "TIMEOUT";
+        return HtName(res.ToInt32());
+    }
     static string HtName(int c) {
         switch (c) { case 2: return "CAPTION"; case 8: return "MIN"; case 9: return "MAX"; case 20: return "CLOSE"; case 1: return "CLIENT";
             case 12: return "TOP"; case 14: return "TOPRIGHT"; case 11: return "RIGHT"; case 0: return "NOWHERE"; case -1: return "TRANSPARENT"; case -1000: return "TIMEOUT"; default: return "HT" + c; }

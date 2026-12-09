@@ -120,6 +120,8 @@ function Measure-Pin($h, $tag) {
         dwmCaptionButtons = [H]::CaptionButtonBounds($h)
         pinInk = if ($pin.Right -gt 0) { [H]::InkBox($pin, 40) } else { $null }
         minInk = if ($uiaMin.Right -gt 0) { [H]::InkBox($uiaMin, 40) } else { $null }
+        # What the app itself says is under the pin: CAPTION = empty title bar, CLIENT = one of its controls.
+        pinCenterHit = if ($pin.Right -gt 0) { [H]::HitAt($h, [int](($pin.Left + $pin.Right) / 2), [int](($pin.Top + $pin.Bottom) / 2)) } else { $null }
         pinBgPixel = if ($pin.Right -gt 0) { [H]::Pixel($pin.Left + 2, $pin.Top + 2) } else { $null }
         pinCenterScreen = if ($pin.Right -gt 0) { [H]::Pixel([int](($pin.Left + $pin.Right) / 2), [int](($pin.Top + $pin.Bottom) / 2)) } else { $null }
         pinCenterGdi = if ($pin.Right -gt 0) { [H]::GdiPixel([int](($pin.Left + $pin.Right) / 2), [int](($pin.Top + $pin.Bottom) / 2)) } else { $null }
