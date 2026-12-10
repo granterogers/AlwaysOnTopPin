@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.1.0 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.1.1 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -24,9 +24,9 @@ src/BorderOverlay.*    click-through blue ring on the visible DWM frame when pin
 src/PinGlyph.*         icon-font pin glyph (shared with tray icon)
 src/TopmostToggle.*    SetWindowPos TOPMOST/NOTOPMOST + elevation (UIPI) failure detection
 src/TrayIcon.*         Shell_NotifyIcon + context menu
-src/Config.*           winpin.exclude.txt, run-at-startup registry value
+src/Config.*           winpin.exclude.txt (only if the user opens it), run-at-startup registry value
 src/Updater.*          self-update: GitHub latest-release check (1 min after start, then 15 min),
-                       download + SHA-256 verify, in-place swap, restart; winpin-update.log
+                       download + SHA-256 verify, in-place swap, restart; logs only to WINPIN_TRACE
 src/Json.*             minimal JSON reader for the releases API
 src/version.h.in       -> build/generated/version.h (version from CMakeLists project VERSION)
 src/ZOrder.*           keeps a pin/border directly above its own target window in z-order
@@ -222,7 +222,11 @@ both images; see the CHANGELOG for what v2.0 failed.
   running exe to `.old`, move `.new` into place, start it with `--after-update` and exit. The new
   instance waits on the single-instance mutex (`Local\WinPin.SingleInstance.6f1c2d9e`) for the old
   one, then deletes `.old`. Rolls back if the new exe can't be started. 60 req/h unauthenticated
-  API limit per IP is far above 4 checks/h. Logs to `winpin-update.log` next to the exe.
+  API limit per IP is far above 4 checks/h. Logs only to the opt-in `WINPIN_TRACE` file.
+- **The install folder holds `WinPin.exe` alone** (owner's requirement since v2.1.1). Don't add
+  files next to it: no log, no settings file unless the user opens the exclusion list, and
+  `Config::RemoveLegacyFiles` deletes what older versions left (`winpin-update.log`, an
+  exclusion list with no entries).
 - Test builds (`-DWINPIN_UPDATE_TEST=ON`, `-DWINPIN_VERSION_OVERRIDE=0.9.0`) honour
   `WINPIN_UPDATE_URL`, `WINPIN_UPDATE_FIRST_MS`, `WINPIN_UPDATE_INTERVAL_MS` and allow plain HTTP;
   release builds compile that out. `update-test.yml` uses them with a local fake release.

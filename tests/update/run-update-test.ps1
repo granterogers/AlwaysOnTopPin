@@ -50,7 +50,12 @@ function WaitUntil([scriptblock]$cond, [int]$timeoutSec) {
     }
     try { return [bool](& $cond) } catch { return $false }
 }
+# WinPin writes nothing next to its exe; its update activity goes to the opt-in trace, kept
+# outside the folder so the test can also check the folder holds WinPin.exe alone.
+function TracePath($exe) { Join-Path $work ("trace-{0}.log" -f (Split-Path (Split-Path $exe) -Leaf)) }
+function OnlyExe($dir) { $n = @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object Name); return (($n -join ',') -eq 'WinPin.exe') }
 function StartWinPin($exe, [hashtable]$envs) {
+    $envs = $envs.Clone(); $envs.WINPIN_TRACE = TracePath $exe
     $saved = @{}
     foreach ($k in $envs.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $envs[$k]) }
     try { return Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru }
@@ -63,7 +68,7 @@ function Stage($name, $src) {
     return (Join-Path $d 'WinPin.exe')
 }
 function SaveLog($scenario, $exe) {
-    $l = Join-Path (Split-Path $exe) 'winpin-update.log'
+    $l = TracePath $exe
     if (Test-Path $l) { Copy-Item $l (Join-Path $Out "$scenario-update.log") -Force; return (Get-Content $l -Raw) }
     return ''
 }
@@ -139,6 +144,7 @@ try {
     $log = SaveLog 'A' $exe
     Check 'A' 'log: installed and restarted' ($log -match "installed v$([regex]::Escape($newVersion))" -and $log -match 'started after update')
     Check 'A' 'new instance does not update again' ($log -match 'up to date' -and (WinPinProcs).Count -eq 1)
+    Check 'A' 'folder holds WinPin.exe alone' (OnlyExe (Split-Path $exe)) ((Get-ChildItem (Split-Path $exe) -Force | ForEach-Object Name) -join ', ')
 
     # ---------- B: tampered download is refused ----------
     Log '=== B: download that fails SHA-256 verification is not installed'
@@ -154,18 +160,26 @@ try {
     Log '=== C: release without an API digest is verified with WinPin.exe.sha256'
     StopAll
     $exe = Stage 'C' $Old
+    # What versions before 2.1.1 left behind: an update log, and an exclusion list with no entries.
+    Set-Content (Join-Path (Split-Path $exe) 'winpin-update.log') 'old log'
+    Set-Content (Join-Path (Split-Path $exe) 'winpin.exclude.txt') "# WinPin exclusion list`r`n# Lines starting with # are comments."
     $p = StartWinPin $exe (With "$root/api/nodigest.json")
     $updated = WaitUntil { (Version $exe) -eq $newVersion -and $p.HasExited -and ((WinPinProcs | Where-Object { $_.Path -eq $exe }).Count -eq 1) } 60
     Check 'C' "updated to v$newVersion via the checksum asset" $updated
+    $clean = WaitUntil { OnlyExe (Split-Path $exe) } 15
+    Check 'C' 'old update log and empty exclusion list removed' $clean ((Get-ChildItem (Split-Path $exe) -Force | ForEach-Object Name) -join ', ')
     [void](SaveLog 'C' $exe)
 
     # ---------- D: already up to date ----------
     Log '=== D: current version stays put'
     StopAll
     $exe = Stage 'D' $New
+    $excl = Join-Path (Split-Path $exe) 'winpin.exclude.txt'
+    Set-Content $excl "# mine`r`nnotepad.exe"
     $p = StartWinPin $exe (With "$root/api/latest.json")
     $logged = WaitUntil { (SaveLog 'D' $exe) -match 'up to date' } 30
     Check 'D' 'reports up to date and keeps running' ($logged -and -not $p.HasExited)
+    Check 'D' 'an exclusion list with entries is kept' ((Test-Path $excl) -and ((Get-Content $excl -Raw) -match 'notepad\.exe'))
 
     # ---------- E: single instance ----------
     Log '=== E: a second copy exits immediately'
@@ -215,6 +229,8 @@ try {
     Check 'H' 'Run at Startup entry points at the installed exe' ($runValue -eq "`"$installed`"") $runValue
     $running = WaitUntil { (WinPinProcs | Where-Object { $_.Path -eq $installed }).Count -eq 1 } 10
     Check 'H' 'WinPin started from the install folder' $running
+    Start-Sleep 3
+    Check 'H' 'install folder holds WinPin.exe alone' (OnlyExe $installDir) ((Get-ChildItem $installDir -Force | ForEach-Object Name) -join ', ')
 
     Log '=== H2: running the install command again replaces the running copy'
     $code = Install "$root/dl/install.ps1"

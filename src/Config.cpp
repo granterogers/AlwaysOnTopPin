@@ -19,6 +19,23 @@ std::wstring Trim(const std::wstring& s) {
 
 constexpr wchar_t kRunKeyPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValueName[] = L"WinPin";
+constexpr wchar_t kExcludeTemplate[] =
+    L"# WinPin exclusion list\r\n"
+    L"# One process executable name per line (e.g. notepad.exe). Case-insensitive.\r\n"
+    L"# Lines starting with # are comments.\r\n";
+
+// Reads the entries of an exclusion list into out. False if the file can't be opened.
+bool ReadEntries(const std::wstring& path, std::unordered_set<std::wstring>& out) {
+    std::wifstream file(path);
+    if (!file.is_open()) return false;
+    std::wstring line;
+    while (std::getline(file, line)) {
+        std::wstring trimmed = Trim(line);
+        if (trimmed.empty() || trimmed[0] == L'#' || trimmed[0] == L';') continue;
+        out.insert(ToLower(trimmed));
+    }
+    return true;
+}
 
 } // namespace
 
@@ -40,25 +57,8 @@ std::wstring Config::GetExcludeFilePath() const {
 
 void Config::Load() {
     m_excluded.clear();
-    std::wstring path = GetExcludeFilePath();
-
-    std::wifstream file(path);
-    if (!file.is_open()) {
-        std::wofstream out(path);
-        if (out.is_open()) {
-            out << L"# WinPin exclusion list\r\n"
-                   L"# One process executable name per line (e.g. notepad.exe). Case-insensitive.\r\n"
-                   L"# Lines starting with # are comments.\r\n";
-        }
-        return;
-    }
-
-    std::wstring line;
-    while (std::getline(file, line)) {
-        std::wstring trimmed = Trim(line);
-        if (trimmed.empty() || trimmed[0] == L'#' || trimmed[0] == L';') continue;
-        m_excluded.insert(ToLower(trimmed));
-    }
+    // No file is fine: nothing is excluded. It is created only when the user opens it.
+    ReadEntries(GetExcludeFilePath(), m_excluded);
 }
 
 void Config::Reload() {
@@ -69,8 +69,18 @@ bool Config::IsExcluded(const std::wstring& exeName) const {
     return m_excluded.count(ToLower(exeName)) > 0;
 }
 
+void Config::RemoveLegacyFiles() const {
+    DeleteFileW((GetExeDir() + L"\\winpin-update.log").c_str());
+    std::unordered_set<std::wstring> entries;
+    if (ReadEntries(GetExcludeFilePath(), entries) && entries.empty()) DeleteFileW(GetExcludeFilePath().c_str());
+}
+
 void Config::OpenInEditor() const {
     std::wstring path = GetExcludeFilePath();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        std::wofstream out(path);
+        if (out.is_open()) out << kExcludeTemplate;
+    }
     ShellExecuteW(nullptr, L"open", L"notepad.exe", path.c_str(), nullptr, SW_SHOWNORMAL);
 }
 

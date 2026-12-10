@@ -53,7 +53,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/g
 
 It downloads the latest `WinPin.exe`, checks its SHA-256, installs it to
 `%LOCALAPPDATA%\Programs\WinPin`, turns on **Run at Startup** and starts it. Look for the pin
-icon in the system tray. Run the same command again at any time to reinstall.
+icon in the system tray. Run the same command again at any time to reinstall. The folder holds
+`WinPin.exe` and nothing else: WinPin keeps no logs or settings files beside it.
 
 Prefer a plain download? Grab `WinPin.exe` from the
 [latest release](https://github.com/granterogers/AlwaysOnTopPin/releases/latest) (with its
@@ -68,7 +69,7 @@ WinPin checks for a new release a minute after it starts and then every 15 minut
 is one it downloads it next to itself, verifies it against the SHA-256 GitHub publishes for the
 release, swaps it in and restarts — silently, in about a second, with pinned windows staying
 pinned. **Check for Updates** in the tray menu checks right away and tells you the result. Update
-activity is logged to `winpin-update.log` next to the exe. WinPin needs to be in a folder it can
+activity is not logged to disk unless you turn on the diagnostic trace (see Testing). WinPin needs to be in a folder it can
 write to (the install command takes care of that); copies under `Program Files` can't update
 themselves. Only one WinPin runs per user session.
 
@@ -78,14 +79,17 @@ Right-click the tray icon for:
 
 - **Enable/Disable Pin Overlays** — pause everything without exiting
 - **Run at Startup** — adds/removes a `HKCU\...\Run` entry
-- **Edit Exclusion List...** — opens `winpin.exclude.txt` (next to the .exe) in Notepad
+- **Edit Exclusion List...** — opens `winpin.exclude.txt` (next to the .exe) in Notepad,
+  creating it the first time
 - **Reload Exclusions** — re-reads that file without restarting
 - **Check for Updates** — check GitHub now instead of waiting for the next 15-minute check
 - **About WinPin** (shows the version) / **Exit**
 
 ### Exclusion list
 
-`winpin.exclude.txt` is created next to the executable on first run. One executable name per
+`winpin.exclude.txt` sits next to the executable and exists only once you open it from the tray
+menu (WinPin creates nothing on its own; an empty list left by an older version is removed at
+start). One executable name per
 line (e.g. `notepad.exe`), case-insensitive; lines starting with `#` or `;` are comments. Use it
 for full-screen games, video players, or anything you never want a pin on.
 

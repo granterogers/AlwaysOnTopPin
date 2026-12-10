@@ -1,6 +1,7 @@
 #include "Updater.h"
 #include "Json.h"
 #include "version.h"
+#include "Trace.h"
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -56,14 +57,6 @@ std::wstring ExeDir() {
 std::wstring OldPath() { return ExePath() + L".old"; }
 std::wstring StagedPath() { return ExePath() + L".new"; }
 
-std::string ToUtf8(const std::wstring& w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
-    return s;
-}
-
 std::wstring ToWide(const std::string& s) {
     if (s.empty()) return {};
     int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -72,25 +65,10 @@ std::wstring ToWide(const std::string& s) {
     return w;
 }
 
-// Appends a line to winpin-update.log next to the exe (kept small).
+// Update activity goes to the opt-in trace (WINPIN_TRACE) only: WinPin keeps no files of its
+// own next to the exe.
 void Log(const std::wstring& line) {
-    std::wstring path = ExeDir() + L"\\winpin-update.log";
-    WIN32_FILE_ATTRIBUTE_DATA fa{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 256 * 1024) {
-        DeleteFileW(path.c_str());
-    }
-    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return;
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    wchar_t stamp[64];
-    swprintf_s(stamp, L"%04u-%02u-%02u %02u:%02u:%02u [%lu] v%s ", st.wYear, st.wMonth, st.wDay, st.wHour,
-               st.wMinute, st.wSecond, GetCurrentProcessId(), WINPIN_VERSION_WSTR);
-    std::string text = ToUtf8(stamp + line + L"\r\n");
-    DWORD written = 0;
-    WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
-    CloseHandle(f);
+    WP_TRACE(L"update [%lu] v%s: %s", GetCurrentProcessId(), WINPIN_VERSION_WSTR, line.c_str());
 }
 
 // ---------- configuration (test builds can redirect it) ----------

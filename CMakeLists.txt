@@ -7,7 +7,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The release version. The release workflow publishes v<this> when it changes on main, and
 # the built-in updater compares it with the latest GitHub release.
-project(WinPin VERSION 2.1.0 LANGUAGES CXX RC)
+project(WinPin VERSION 2.1.1 LANGUAGES CXX RC)
 
 # Test-only knobs for the updater test (tests/update): an "older" version to start from, and
 # environment overrides for the release URL and check timing. Never set for release builds.

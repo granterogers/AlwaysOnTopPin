@@ -17,8 +17,8 @@
 // digest GitHub publishes for the asset, and then, on the UI thread, the running exe is
 // renamed aside, the new one moved into its place and started, and this instance exits. The
 // new instance waits for this one to exit (single-instance mutex) and deletes the old file.
-// No reboot is ever needed. Background checks are silent; failures are logged next to the exe
-// (winpin-update.log) and retried at the next check.
+// No reboot is ever needed. Background checks are silent; failures are retried at the next
+// check (and logged only to the opt-in WINPIN_TRACE file).
 class Updater {
 public:
     explicit Updater(HWND owner);

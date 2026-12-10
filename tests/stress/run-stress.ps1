@@ -643,8 +643,6 @@ $crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000
     Where-Object { $_.Message -match 'WinPin' } | ForEach-Object { "$($_.TimeCreated) id $($_.Id): $(($_.Message -split "`n")[0..3] -join ' ')" })
 Log "Application log entries mentioning WinPin (crash/hang): $($crashes.Count)"
 foreach ($c in $crashes) { Log "  $c" }
-$updLog = Join-Path (Split-Path $Exe) 'winpin-update.log'
-if (Test-Path $updLog) { Copy-Item $updLog "$Out\winpin-update.log" }
 
 $summary = [ordered]@{ os = "$($os.Caption) $($os.Version)"; dpiStart = $ScaleStep; version = $version; alive = $alive; crashes = $crashes; phases = $phases }
 $summary | ConvertTo-Json -Depth 6 | Set-Content "$Out\report.json" -Encoding UTF8
