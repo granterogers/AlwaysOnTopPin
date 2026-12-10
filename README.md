@@ -28,8 +28,8 @@ see at a glance what is floating.
 - **Stays with its window** — a pin is covered by whatever covers its window, and hides while
   the window is full-screen.
 - **Works everywhere top-level windows have a title bar** — tracked with `SetWinEventHook`,
-  so new, moved, minimized and closed windows are handled live, with a 500 ms resync as a
-  safety net.
+  so new, moved, minimized and closed windows are handled live, with a 500 ms resync and a
+  2 s sweep for missed windows as a safety net. A busy or frozen app never holds WinPin up.
 - **DPI-correct** — Per-Monitor V2, including DPI-unaware apps on scaled monitors.
 - **Tray icon** — enable/disable, run at startup, edit/reload the exclusion list, exit.
 - **Exclusion list** — skip any app by executable name.
@@ -135,9 +135,9 @@ runs on a clean machine.
 
 | Component | Role |
 | --- | --- |
-| `WindowTracker` | `SetWinEventHook` discovery/lifecycle tracking of eligible windows, de-duplication of twin HWNDs, 500 ms resync timer |
-| `ButtonLocator` | Pruned UI Automation walk of the title bar's top-right corner, minimize identified by layout and verified with `WM_NCHITTEST`, cached per window; DPI-aware geometric fallback |
-| `PinOverlay` | Per-window layered (`WS_EX_LAYERED \| WS_EX_NOACTIVATE`) popup painted with GDI+ via `UpdateLayeredWindow`; native-matched hover/pressed/inactive looks; picks dark/light ink from the title-bar colour underneath |
+| `WindowTracker` | `SetWinEventHook` discovery/lifecycle tracking of eligible windows, de-duplication of twin HWNDs, 500 ms resync timer and 2 s sweep for missed windows; reads the title-bar colour under all pins in one screen capture |
+| `ButtonLocator` | Pruned UI Automation walk of the title bar's top-right corner, minimize identified by layout and verified with `WM_NCHITTEST`, on a background thread (a busy or hung app is skipped; a stuck lookup is abandoned), cached per window; DPI-aware geometric estimate until it answers |
+| `PinOverlay` | Per-window layered (`WS_EX_LAYERED \| WS_EX_NOACTIVATE`) popup painted with GDI+ via `UpdateLayeredWindow`; native-matched hover/pressed/inactive looks; dark/light ink from the title-bar colour underneath |
 | `ZOrder` | Keeps each pin and border directly above its own window in z-order |
 | `BorderOverlay` | Click-through layered ring drawn on the window's visible DWM frame when pinned |
 | `PinGlyph` | Pin / pinned glyph from the system icon font, centred on its true ink bounds; shared with the tray icon |
@@ -153,6 +153,15 @@ For design rationale, gotchas and the roadmap, see [docs/HANDOVER.md](docs/HANDO
 caption buttons, writing a report and screenshots. It moves the mouse and opens/closes apps, so
 run it only in a throwaway session (Windows Sandbox or a VM); the **UI matrix** workflow runs it
 on GitHub-hosted Windows VMs at 100 % and 125 %.
+
+`tests/stress/run-stress.ps1` (the **Stress test** workflow) floods, churns and storms 50+
+windows, changes display scale, resolution and theme, freezes an app, restarts Explorer and
+runs a random-use soak, while sampling WinPin's CPU, memory, handles and responsiveness. On a
+work branch it builds and tests that branch; run by hand it tests the latest release.
+
+Setting the environment variable `WINPIN_TRACE` to a file path before starting WinPin makes it
+log what it does (windows tracked, caption-button lookups, pin clicks, display changes) to that
+file; the stress test uses this.
 
 `tests/update/run-update-test.ps1` (the **Update test** workflow) checks the self-updater end to
 end on a throwaway VM: an older build updating from a local fake release and from the real
