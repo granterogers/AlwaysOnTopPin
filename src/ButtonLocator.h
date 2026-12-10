@@ -68,6 +68,7 @@ private:
         ULONGLONG queriedAt = 0;
         int settleStep = 0;    // settle re-checks done since the window appeared or changed layout
         ULONGLONG retryAt = 0; // a lookup is due but the app was busy: not before this
+        int misses = 0;        // lookups in a row that found nothing where an earlier one found the buttons
     };
 
     void Store(HWND target, const RECT& frame, UINT dpi, bool zoomed, bool found, bool responsive,

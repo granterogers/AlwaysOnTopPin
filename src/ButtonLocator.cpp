@@ -37,6 +37,11 @@ constexpr int kSettleSteps = 2;
 // doesn't is left alone for kBusyBackoffMs (the pin keeps its last or estimated position).
 constexpr UINT kResponsiveTimeoutMs = 50;
 constexpr ULONGLONG kBusyBackoffMs = 1000;
+// A lookup that finds nothing where an earlier one found the buttons, for the same size, DPI
+// and state (typically the window was moving or repainting), keeps the earlier answer and is
+// retried this soon, this many times, before the estimate is used.
+constexpr ULONGLONG kMissRetryMs = 500;
+constexpr int kMaxMisses = 3;
 // A background lookup still running after this long is abandoned (it may never return: a
 // UI Automation call into an app that is going away has been seen to block for a minute), and
 // that window is not looked up again for kStuckAvoidMs.
@@ -721,6 +726,16 @@ void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zo
         return;
     }
 
+    if (!found && it != m_cache.end() && !it->second.provisional && it->second.fromUia) {
+        Cached& prev = it->second;
+        bool sameLayout = prev.dpi == dpiValue && prev.zoomed == zoomed && prev.frameW == frameW && prev.frameH == frameH;
+        if (sameLayout && prev.misses < kMaxMisses) {
+            ++prev.misses;
+            prev.retryAt = now + kMissRetryMs;
+            return;
+        }
+    }
+
     // A new window or a layout change starts the settle re-checks over; otherwise this is
     // the next settle step (or a plain revalidation once they are done).
     int settleStep = 0;
@@ -839,6 +854,8 @@ HWND ButtonLocator::OnResult(LPARAM lParam) {
     bool stale = (now.right - now.left) != (q.frame.right - q.frame.left) ||
                  (now.bottom - now.top) != (q.frame.bottom - q.frame.top) ||
                  dpi::GetDpiForWindowSafe(q.target) != q.dpi || (IsZoomed(q.target) != FALSE) != q.zoomed;
+    // Nothing found while the window was moving: the walk looked in the wrong place.
+    if (!r->found && (now.left != q.frame.left || now.top != q.frame.top)) stale = true;
     if (stale) m_cache[q.target].queriedAt = 0;
     return q.target;
 }

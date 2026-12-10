@@ -495,6 +495,7 @@ else {
         $p = [S]::PingMs($script:wpid); if ($p -gt $maxPing) { $maxPing = $p }
         Start-Sleep -Milliseconds 1500
         $a = [S]::Audit('WPS g'); $hungAudits += "$($a.Ok)/$($a.Windows - $a.Skipped)"
+        if ($a.Ok -lt ($a.Windows - $a.Skipped)) { foreach ($p in $a.Problems) { Log "    audit $($i + 1): $p" } }
     }
     Note 'hungWindowState' ("IsHungAppWindow={0}" -f [S]::IsHungAppWindow($hh))
     Note 'winpinMaxPingMsWhileAppHung' $maxPing

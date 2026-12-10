@@ -27,6 +27,9 @@ random-use soak, on Windows 11 and Windows 10).
   corrected once the app answers. A sweep every 2 seconds also picks up windows whose events
   were missed and removes pins of windows that are gone.
 - **A frozen app no longer stops other windows' pins** from following them.
+- **Pins stay put when a caption-button lookup briefly finds nothing** (for example while the
+  window is being moved): the last position found is kept and the lookup retried, instead of
+  falling back to an estimate.
 - **The tray icon comes back after Explorer restarts.**
 - **Display, scale and theme changes** re-measure every window's caption buttons and
   repaint every pin. Windows that keep reporting their old DPI after a scale change (seen with
