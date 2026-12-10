@@ -88,8 +88,12 @@ public static class S {
         foreach (var h in ZOrder()) if (IsWindowVisible(h) && ClassOf(h) == cls) { var rc = Rect(h); if (rc.W > 1 && rc.H > 1) r.Add(h); }
         return r;
     }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    // WinPin's hidden main window: top-level from v2.1, message-only before.
     public static IntPtr MainWindow(int pid) {
         foreach (var h in ZOrder()) if (PidOf(h) == pid && ClassOf(h) == "WinPinMainWnd") return h;
+        IntPtr m = IntPtr.Zero;
+        while ((m = FindWindowEx(new IntPtr(-3), m, "WinPinMainWnd", null)) != IntPtr.Zero) if (PidOf(m) == pid) return m;
         return IntPtr.Zero;
     }
     // Does the taskbar currently hold WinPin's tray icon (hWnd = its main window, uID = 1)?
@@ -148,8 +152,7 @@ public static class S {
     // Round trip of WM_NULL to WinPin's main window: how long its UI thread takes to answer.
     // -1 = no window found, 10000 = no answer within 10 s.
     public static int PingMs(int pid) {
-        IntPtr target = IntPtr.Zero;
-        foreach (var h in ZOrder()) if (PidOf(h) == pid && ClassOf(h) == "WinPinMainWnd") { target = h; break; }
+        IntPtr target = MainWindow(pid);
         if (target == IntPtr.Zero) return -1;
         var sw = Stopwatch.StartNew(); IntPtr res;
         if (SendMessageTimeout(target, 0, IntPtr.Zero, IntPtr.Zero, 0, 10000, out res) == IntPtr.Zero) return 10000;

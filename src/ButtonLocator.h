@@ -25,6 +25,8 @@ public:
     bool Init();
     PinPosition Locate(HWND target);
     void Forget(HWND target);
+    // Drop every cached layout (after a display, DPI or theme change).
+    void ForgetAll();
 
     // Diagnostics (used by the test probe, not by WinPin itself): every element the UIA walk
     // visits for this window, with what it decided.
@@ -41,7 +43,13 @@ private:
         bool fromUia = false; // found via UIA / hit-testing rather than estimated
         ULONGLONG queriedAt = 0;
         int settleStep = 0;   // settle re-checks done since the window appeared or changed layout
+        ULONGLONG retryAt = 0; // a query is due but the app was busy: not before this
     };
+
+    // Whether target's UI thread answers at once. A busy or hung app would otherwise stall
+    // WinPin inside UI Automation or hit-testing until it recovers. A thread that doesn't
+    // answer is not asked again for a while, so one busy app with many windows costs one wait.
+    bool Responsive(HWND target, ULONGLONG now);
 
     // controls (optional): bounds of the app's own interactive elements seen in the strip.
     bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
@@ -59,4 +67,5 @@ private:
     void* m_cacheRequest = nullptr; // IUIAutomationCacheRequest*
     void* m_walker = nullptr;       // IUIAutomationTreeWalker*
     std::unordered_map<HWND, Cached> m_cache;
+    std::unordered_map<DWORD, ULONGLONG> m_busyThreadUntil; // thread id -> don't ask before
 };

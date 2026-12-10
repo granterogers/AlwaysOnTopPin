@@ -63,6 +63,8 @@ add_executable(WinPin WIN32
     src/Updater.h
     src/Json.cpp
     src/Json.h
+    src/Trace.cpp
+    src/Trace.h
     winpin.rc
 )
 

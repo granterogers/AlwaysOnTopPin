@@ -16,6 +16,12 @@ public:
     void UpdateForWindow(HWND target, UINT dpiValue);
     void Show();
     void Hide();
+    bool IsShown() const { return IsWindowVisible(m_hwnd) != FALSE; }
+    // Repaint on the next update (after a display, DPI or theme change).
+    void Invalidate() {
+        m_paintedRect = RECT{0, 0, 0, 0};
+        m_paintedKey = ~0u;
+    }
     HWND Handle() const { return m_hwnd; }
 
 private:

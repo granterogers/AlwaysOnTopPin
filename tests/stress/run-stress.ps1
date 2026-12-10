@@ -19,6 +19,8 @@ $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
+# WinPin builds from v2.1 write a diagnostic trace here when started by this script (older ones ignore it).
+$env:WINPIN_TRACE = Join-Path $Out 'winpin-trace.log'
 $Exe = (Resolve-Path $Exe).Path
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes, WindowsBase
@@ -27,7 +29,7 @@ Add-Type -TypeDefinition (Get-Content -Raw "$here\Stress.cs")
 [H]::PerMonitorAware()
 
 $log = New-Object System.Collections.ArrayList
-function Log($m) { $line = "[{0:HH:mm:ss}] {1}" -f (Get-Date), $m; Write-Host $line; [void]$log.Add($line) }
+function Log($m) { $line = "[{0:HH:mm:ss.fff}] {1}" -f (Get-Date), $m; Write-Host $line; [void]$log.Add($line) }
 
 $phases = New-Object System.Collections.ArrayList
 $script:cur = $null
@@ -205,8 +207,12 @@ $solo = [H]::WaitFind('powershell', '^WPS solo light', $null, 30000)
 [void][S]::SetWindowPos($solo, [IntPtr]::Zero, 600, 420, 760, 420, 0x14)
 Start-Sleep 4
 function PinAbove($h, $o) { $z = [S]::ZOrder(); return ($z.IndexOf($o) -ge 0 -and $z.IndexOf($o) -lt $z.IndexOf($h)) }
+# focus: 'api' = activate h with SetForegroundWindow (after an ALT tap), 'click' = click h's
+# title bar like a user, 'other' = activate another window instead.
 function TimedClick($h, $delayMs, $focus) {
-    if ($focus) { [S]::ActivateFast($h) } else { [S]::ActivateFast($blocker2) }
+    if ($focus -eq 'api') { [S]::ActivateFast($h) }
+    elseif ($focus -eq 'click') { $f = [S]::Frame($h); [H]::Click($f.Left + 60, $f.Top + 12) }
+    else { [S]::ActivateFast($blocker2) }
     Start-Sleep -Milliseconds $delayMs
     $o = [S]::PinOf($h); if ($o -eq [IntPtr]::Zero) { return 'no pin' }
     $c = Center ([S]::Rect($o)); $above = PinAbove $h $o
@@ -221,11 +227,15 @@ function TimedClick($h, $delayMs, $focus) {
 $blocker2 = (Grid)[20]
 foreach ($t in @(@{ name = 'farm window'; h = (Grid)[5] }, @{ name = 'standalone window'; h = $solo })) {
     foreach ($d in 200, 500, 1000, 2000, 4000) {
-        $r = TimedClick $t.h $d $true
+        $r = TimedClick $t.h $d 'api'
         Info ("{0}, clicked {1} ms after focusing it: {2}" -f $t.name, $d, $r)
     }
+    foreach ($d in 300, 1000, 3000) {
+        $r = TimedClick $t.h $d 'click'
+        Info ("{0}, clicked {1} ms after clicking its title bar: {2}" -f $t.name, $d, $r)
+    }
     foreach ($k in 1..3) {
-        $r = TimedClick $t.h 4000 $false
+        $r = TimedClick $t.h 4000 'other'
         Info ("{0}, not focused (another window focused 4 s earlier), try {1}: {2}" -f $t.name, $k, $r)
     }
 }

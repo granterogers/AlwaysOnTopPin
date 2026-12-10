@@ -1,5 +1,6 @@
 #include "ButtonLocator.h"
 #include "dpi_utils.h"
+#include "Trace.h"
 #include <windows.h>
 #include <dwmapi.h>
 #include <objbase.h>
@@ -25,6 +26,14 @@ constexpr ULONGLONG kResizeRequeryMs = 300;
 // title bars (Electron, Chromium) lay out their own controls and drag regions a moment later.
 constexpr ULONGLONG kSettleMs[] = {1000, 3000};
 constexpr int kSettleSteps = 2;
+// A window's UI thread must answer a no-op message within this long to be queried; one that
+// doesn't is left alone for kBusyBackoffMs (the pin keeps its last or estimated position).
+constexpr UINT kResponsiveTimeoutMs = 50;
+constexpr ULONGLONG kBusyBackoffMs = 1000;
+// UI Automation's own limits for one cross-process call (defaults: 2 s to connect, 20 s per
+// call), so an app that stops answering mid-walk costs at most about this long.
+constexpr DWORD kUiaConnectionTimeoutMs = 500;
+constexpr DWORD kUiaTransactionTimeoutMs = 1000;
 // Upper bound on UIA elements visited per lookup.
 constexpr int kVisitBudget = 400;
 // Width of the top-right strip the UIA walk covers, in caption-button cells: the caption
@@ -215,6 +224,13 @@ bool ButtonLocator::Init() {
     if (FAILED(hr) || !uia) return false;
     m_uia = uia;
 
+    IUIAutomation2* uia2 = nullptr;
+    if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2), reinterpret_cast<void**>(&uia2))) && uia2) {
+        uia2->put_ConnectionTimeout(kUiaConnectionTimeoutMs);
+        uia2->put_TransactionTimeout(kUiaTransactionTimeoutMs);
+        uia2->Release();
+    }
+
     // Fetch everything we look at in the same cross-process round trip as the element itself.
     IUIAutomationCacheRequest* cr = nullptr;
     if (SUCCEEDED(uia->CreateCacheRequest(&cr)) && cr) {
@@ -233,6 +249,30 @@ bool ButtonLocator::Init() {
 
 void ButtonLocator::Forget(HWND target) {
     m_cache.erase(target);
+}
+
+void ButtonLocator::ForgetAll() {
+    m_cache.clear();
+    m_busyThreadUntil.clear();
+}
+
+bool ButtonLocator::Responsive(HWND target, ULONGLONG now) {
+    DWORD thread = GetWindowThreadProcessId(target, nullptr);
+    auto busy = m_busyThreadUntil.find(thread);
+    if (busy != m_busyThreadUntil.end()) {
+        if (now < busy->second) return false;
+        m_busyThreadUntil.erase(busy);
+    }
+    if (IsHungAppWindow(target)) {
+        m_busyThreadUntil[thread] = now + kBusyBackoffMs;
+        return false;
+    }
+    DWORD_PTR result = 0;
+    if (SendMessageTimeoutW(target, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, kResponsiveTimeoutMs, &result)) {
+        return true;
+    }
+    m_busyThreadUntil[thread] = GetTickCount64() + kBusyBackoffMs;
+    return false;
 }
 
 bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
@@ -485,8 +525,18 @@ PinPosition ButtonLocator::Locate(HWND target) {
         query = layoutChanged || (resized && age >= kResizeRequeryMs) || settling ||
                 age >= (c.fromUia ? kRevalidateMs : kRetryFallbackMs);
     }
-    // Never block on a hung app: UIA would wait for it. Keep the last known layout.
-    if (query && it != m_cache.end() && IsHungAppWindow(target)) query = false;
+    if (query && it != m_cache.end() && now < it->second.retryAt) query = false;
+    // Never block on a busy or hung app: UIA and hit-testing would wait for it. Keep the last
+    // known layout, or estimate one for a window seen for the first time, and look again soon.
+    bool responsive = true;
+    if (query) {
+        responsive = Responsive(target, now);
+        if (!responsive && it != m_cache.end()) {
+            it->second.retryAt = now + kBusyBackoffMs;
+            query = false;
+            WP_TRACE(L"locate %p: app busy, keeping last layout", target);
+        }
+    }
 
     if (query) {
         // A new window or a layout change starts the settle re-checks over; otherwise this is
@@ -502,8 +552,7 @@ PinPosition ButtonLocator::Locate(HWND target) {
         RECT minRect{};
         bool reportsButtons = false;
         std::vector<RECT> controls;
-        bool found = !IsHungAppWindow(target) &&
-                     FindButton(target, frame, dpiValue, minRect, reportsButtons, controls);
+        bool found = responsive && FindButton(target, frame, dpiValue, minRect, reportsButtons, controls);
         if (!found) minRect = GeometricMinimize(target, frame, dpiValue);
         bool fromUia = found;
         LONG shift = 0;
@@ -527,7 +576,13 @@ PinPosition ButtonLocator::Locate(HWND target) {
         c.fromUia = fromUia;
         c.queriedAt = now;
         c.settleStep = settleStep;
+        // A window seen while its app was busy got an estimate: look again once it answers.
+        if (!responsive) c.retryAt = now + kBusyBackoffMs;
         it = m_cache.insert_or_assign(target, c).first;
+        WP_TRACE(L"locate %p: %s frame [%ld,%ld %ldx%ld] dpi %u zoomed %d min [%ld,%ld %ldx%ld] shift %ld settle %d took %llu ms",
+                 target, found ? L"found" : (responsive ? L"estimated" : L"estimated (app busy)"), frame.left, frame.top,
+                 frameW, frameH, dpiValue, zoomed ? 1 : 0, minRect.left, minRect.top, minRect.right - minRect.left,
+                 minRect.bottom - minRect.top, shift, settleStep, GetTickCount64() - now);
     }
 
     const Cached& c = it->second;

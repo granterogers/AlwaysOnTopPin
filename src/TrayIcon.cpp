@@ -1,6 +1,7 @@
 #include "TrayIcon.h"
 #include "PinGlyph.h"
 #include "version.h"
+#include "Trace.h"
 #include <objidl.h>
 #include <gdiplus.h>
 
@@ -52,8 +53,17 @@ HICON TrayIcon::CreateAppIcon(bool enabled) {
 }
 
 void TrayIcon::Show() {
-    Shell_NotifyIconW(m_shown ? NIM_MODIFY : NIM_ADD, &m_nid);
+    // NIM_MODIFY fails if the taskbar no longer has the icon (it was restarted), so fall back
+    // to adding it.
+    BOOL ok = m_shown && Shell_NotifyIconW(NIM_MODIFY, &m_nid);
+    if (!ok) ok = Shell_NotifyIconW(NIM_ADD, &m_nid);
+    WP_TRACE(L"tray icon %s", ok ? L"shown" : L"could not be shown");
     m_shown = true;
+}
+
+void TrayIcon::Readd() {
+    m_shown = false;
+    Show();
 }
 
 void TrayIcon::Remove() {

@@ -3,11 +3,27 @@
 #include "TopmostToggle.h"
 #include "dpi_utils.h"
 #include "ZOrder.h"
+#include "Trace.h"
 #include <dwmapi.h>
 #include <string>
 #include <cstdlib>
 
 WindowTracker* WindowTracker::s_instance = nullptr;
+
+namespace {
+// Sweep for missed windows every this many resync ticks (2 s at the 500 ms resync).
+constexpr unsigned kSweepEveryTicks = 4;
+// After a foreground change, re-check the pins' stacking this often, for this long.
+constexpr UINT kBurstIntervalMs = 40;
+constexpr ULONGLONG kBurstDurationMs = 1200;
+
+// The window's title for the trace, without sending it a message (it may be hung).
+std::wstring TitleForTrace(HWND hwnd) {
+    wchar_t title[128] = {};
+    InternalGetWindowText(hwnd, title, 128);
+    return title;
+}
+} // namespace
 
 WindowTracker::WindowTracker(HINSTANCE hInstance, Config& config) : m_hInstance(hInstance), m_config(config) {
     s_instance = this;
@@ -36,6 +52,7 @@ void WindowTracker::Start() {
 }
 
 void WindowTracker::Stop() {
+    if (m_burstTimer) { KillTimer(nullptr, m_burstTimer); m_burstTimer = 0; }
     if (m_hookLifecycle) { UnhookWinEvent(m_hookLifecycle); m_hookLifecycle = nullptr; }
     if (m_hookMinimize) { UnhookWinEvent(m_hookMinimize); m_hookMinimize = nullptr; }
     if (m_hookLocation) { UnhookWinEvent(m_hookLocation); m_hookLocation = nullptr; }
@@ -91,8 +108,86 @@ void WindowTracker::SetForeground(HWND hwnd) {
 
 void WindowTracker::OnTimerTick() {
     if (!m_enabled) return;
+    ULONGLONG start = GetTickCount64();
+    if (++m_tick % kSweepEveryTicks == 0) Sweep();
     for (auto& [hwnd, tracked] : m_tracked) {
         if (tracked.visible) RepositionOverlay(hwnd);
+    }
+    ULONGLONG took = GetTickCount64() - start;
+    if (took >= 100) WP_TRACE(L"slow resync: %llu ms for %zu windows", took, m_tracked.size());
+}
+
+void WindowTracker::OnDisplayChanged() {
+    WP_TRACE(L"display changed: re-measuring %zu windows", m_tracked.size());
+    m_locator.ForgetAll();
+    for (auto& [hwnd, tracked] : m_tracked) {
+        tracked.overlay->Invalidate();
+        tracked.border->Invalidate();
+    }
+    if (!m_enabled) return;
+    for (auto& [hwnd, tracked] : m_tracked) {
+        if (tracked.visible) RepositionOverlay(hwnd);
+    }
+}
+
+void WindowTracker::Sweep() {
+    for (auto it = m_tracked.begin(); it != m_tracked.end();) {
+        if (!IsWindow(it->first)) {
+            WP_TRACE(L"sweep: %p is gone (no destroy event seen)", it->first);
+            m_overlayHwnds.erase(it->second.overlay->Handle());
+            m_overlayHwnds.erase(it->second.border->Handle());
+            m_locator.Forget(it->first);
+            it = m_tracked.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    EnumWindows(&WindowTracker::SweepProcThunk, reinterpret_cast<LPARAM>(this));
+}
+
+BOOL CALLBACK WindowTracker::SweepProcThunk(HWND hwnd, LPARAM lParam) {
+    reinterpret_cast<WindowTracker*>(lParam)->SweepWindow(hwnd);
+    return TRUE;
+}
+
+void WindowTracker::SweepWindow(HWND hwnd) {
+    if (!IsWindowVisible(hwnd) || m_overlayHwnds.count(hwnd)) return;
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) {
+        if (!IsEligible(hwnd) || IsDuplicateOfTracked(hwnd)) return;
+        WP_TRACE(L"sweep: picked up %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
+        AddWindow(hwnd);
+        UpdateVisibility(hwnd, true);
+    } else if (!it->second.visible && !IsIconic(hwnd)) {
+        WP_TRACE(L"sweep: %p '%s' is visible again", hwnd, TitleForTrace(hwnd).c_str());
+        UpdateVisibility(hwnd, true);
+    }
+}
+
+void WindowTracker::StartRestackBurst() {
+    m_burstStart = GetTickCount64();
+    if (!m_burstTimer) m_burstTimer = SetTimer(nullptr, 0, kBurstIntervalMs, &WindowTracker::RestackBurstProc);
+}
+
+void CALLBACK WindowTracker::RestackBurstProc(HWND, UINT, UINT_PTR, DWORD) {
+    if (s_instance) s_instance->OnRestackBurst();
+}
+
+void WindowTracker::OnRestackBurst() {
+    ULONGLONG elapsed = GetTickCount64() - m_burstStart;
+    if (m_enabled) {
+        for (auto& [hwnd, t] : m_tracked) {
+            if (!t.visible || !t.overlay->IsShown()) continue;
+            bool borderShown = t.border->IsShown();
+            if (zorder::StackAbove(t.overlay->Handle(), hwnd, borderShown ? t.border->Handle() : nullptr)) {
+                WP_TRACE(L"restack: pin of %p was not above its window %llu ms after the foreground change", hwnd, elapsed);
+            }
+            if (borderShown) zorder::StackAbove(t.border->Handle(), hwnd, t.overlay->Handle());
+        }
+    }
+    if (elapsed >= kBurstDurationMs && m_burstTimer) {
+        KillTimer(nullptr, m_burstTimer);
+        m_burstTimer = 0;
     }
 }
 
@@ -135,7 +230,11 @@ bool WindowTracker::IsDuplicateOfTracked(HWND hwnd) const {
 void WindowTracker::ConsiderWindow(HWND hwnd) {
     if (!IsEligible(hwnd)) return;
     if (!m_tracked.count(hwnd)) {
-        if (IsDuplicateOfTracked(hwnd)) return;
+        if (IsDuplicateOfTracked(hwnd)) {
+            WP_TRACE(L"skip %p '%s': same bounds as another window of its app", hwnd, TitleForTrace(hwnd).c_str());
+            return;
+        }
+        WP_TRACE(L"track %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
         AddWindow(hwnd);
     }
     UpdateVisibility(hwnd, true);
@@ -172,12 +271,15 @@ void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idCh
             // the topmost band (this is exactly how a pin's click target can end up buried
             // under an unrelated window) — reclaim topmost for everything visible right now,
             // not just the newly-foregrounded window's own overlay.
+            WP_TRACE(L"foreground %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
             SetForeground(hwnd);
             ConsiderWindow(hwnd);
             RestackAll();
+            StartRestackBurst();
             break;
 
         case EVENT_OBJECT_DESTROY:
+            if (m_tracked.count(hwnd)) WP_TRACE(L"destroyed %p", hwnd);
             RemoveWindow(hwnd);
             break;
 
@@ -311,6 +413,7 @@ void WindowTracker::RepositionOverlay(HWND hwnd) {
     if (it == m_tracked.end()) return;
 
     if (!IsDecoratableNow(hwnd)) {
+        if (it->second.overlay->IsShown()) WP_TRACE(L"hide pin of %p: not decoratable now", hwnd);
         it->second.overlay->Hide();
         it->second.border->Hide();
         return;
@@ -318,6 +421,7 @@ void WindowTracker::RepositionOverlay(HWND hwnd) {
 
     PinPosition pos = m_locator.Locate(hwnd);
     if (!pos.valid) {
+        if (it->second.overlay->IsShown()) WP_TRACE(L"hide pin of %p: no position", hwnd);
         it->second.overlay->Hide();
         it->second.border->Hide();
         return;
@@ -347,8 +451,13 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
     auto it = m_tracked.find(hwnd);
     if (it == m_tracked.end()) return;
 
-    bool wasPinned = it->second.overlay->IsPinned();
+    // The window's real state, not the overlay's last look at it: something else may have
+    // changed it since (the app itself, another tool), and toggling from a stale state would
+    // re-apply the state the window already has, so the click would seem to do nothing.
+    bool wasPinned = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
     ToggleResult result = TopmostToggle::Toggle(hwnd, wasPinned);
+    WP_TRACE(L"toggle %p '%s': was pinned %d, result %d, topmost now %d", hwnd, TitleForTrace(hwnd).c_str(),
+             wasPinned ? 1 : 0, static_cast<int>(result), (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) ? 1 : 0);
 
     switch (result) {
         case ToggleResult::NowTopmost:

@@ -1,12 +1,22 @@
 #include "PinOverlay.h"
 #include "PinGlyph.h"
 #include "dpi_utils.h"
+#include "Trace.h"
 #include <commctrl.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
+#define GET_X_LPARAM_(lp) static_cast<int>(static_cast<short>(LOWORD(lp)))
+#define GET_Y_LPARAM_(lp) static_cast<int>(static_cast<short>(HIWORD(lp)))
+
 namespace {
 constexpr wchar_t kClassName[] = L"WinPinOverlayWnd";
+
+// How often the title-bar colour under a pin is read again while nothing else changes (an
+// app switching between light and dark), and how long after an activation change (the title
+// bar repaints in its active / inactive colour a moment after the change is announced).
+constexpr ULONGLONG kBackgroundRecheckMs = 4000;
+constexpr ULONGLONG kBackgroundAfterActivationMs = 150;
 
 // Glyph ink size in logical px (longest side). The native minimize / maximize / close glyphs
 // are 10 px with 1 px strokes; a 13 px diagonal pin carries about the same visual weight.
@@ -99,7 +109,14 @@ void PinOverlay::SetPinned(bool pinned) {
 void PinOverlay::SetActive(bool active) {
     if (m_active == active) return;
     m_active = active;
+    m_backgroundDueAt = GetTickCount64() + kBackgroundAfterActivationMs;
     Paint(false);
+}
+
+void PinOverlay::Invalidate() {
+    m_paintedState = ~0u;
+    m_paintedRect = RECT{0, 0, 0, 0};
+    m_backgroundDueAt = 0;
 }
 
 void PinOverlay::SetHovered(bool hovered) {
@@ -130,6 +147,7 @@ void PinOverlay::Show() {
 void PinOverlay::Hide() {
     if (!m_visible && !IsWindowVisible(m_hwnd)) return;
     m_visible = false;
+    if (GetCapture() == m_hwnd) ReleaseCapture();
     m_hovered = m_pressed = false;
     ShowWindow(m_hwnd, SW_HIDE);
 }
@@ -152,14 +170,21 @@ void PinOverlay::Paint(bool force) {
 
     // Pick the ink from whatever title-bar colour is actually under the cell (works for any
     // app's theme, including custom-drawn title bars). GDI's screen read-back does not
-    // include layered windows, so our own overlay never contaminates the sample.
-    COLORREF background = CLR_INVALID;
-    {
+    // include layered windows, so our own overlay never contaminates the sample. A plain move
+    // keeps the cell over the same title bar, so the colour is read again only when the cell
+    // changes size, the activation changed, or now and then.
+    const ULONGLONG now = GetTickCount64();
+    bool resized = (m_paintedRect.right - m_paintedRect.left) != w || (m_paintedRect.bottom - m_paintedRect.top) != h;
+    if (force || resized || now >= m_backgroundDueAt) {
         HDC sdc = GetDC(nullptr);
-        background = GetPixel(sdc, topLeft.x + 1, topLeft.y + 1);
+        COLORREF background = GetPixel(sdc, topLeft.x + 1, topLeft.y + 1);
         ReleaseDC(nullptr, sdc);
+        ULONGLONG took = GetTickCount64() - now;
+        if (took >= 15) WP_TRACE(L"slow GetPixel %llu ms (overlay %p)", took, m_hwnd);
+        if (background != CLR_INVALID) m_lightBackground = Luma(background) > 150;
+        m_backgroundDueAt = now + kBackgroundRecheckMs;
     }
-    bool lightBackground = background == CLR_INVALID ? false : Luma(background) > 150;
+    bool lightBackground = m_lightBackground;
 
     unsigned state = (m_pinned ? 1u : 0u) | (m_hovered ? 2u : 0u) | (m_pressed ? 4u : 0u) |
                      (m_active ? 8u : 0u) | (lightBackground ? 16u : 0u) | (m_lastDpi << 8);
@@ -231,7 +256,9 @@ void PinOverlay::Paint(bool force) {
     SIZE sz{w, h};
     POINT srcPt{0, 0};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(m_hwnd, nullptr, &topLeft, &sz, memDC, &srcPt, 0, &blend, ULW_ALPHA);
+    if (!UpdateLayeredWindow(m_hwnd, nullptr, &topLeft, &sz, memDC, &srcPt, 0, &blend, ULW_ALPHA)) {
+        WP_TRACE(L"UpdateLayeredWindow failed, error %lu (overlay %p)", GetLastError(), m_hwnd);
+    }
 
     SelectObject(memDC, oldBmp);
     DeleteDC(memDC);
@@ -248,19 +275,26 @@ LRESULT CALLBACK PinOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_LBUTTONDOWN:
             // Button semantics: press shows the pressed look and captures the mouse; the
             // click only counts if released over the button, as with the native ones.
+            WP_TRACE(L"overlay %p (target %p) LBUTTONDOWN at %d,%d", hwnd, self ? self->m_target : nullptr,
+                     GET_X_LPARAM_(lParam), GET_Y_LPARAM_(lParam));
             if (self) {
                 SetCapture(hwnd);
                 self->SetPressed(true);
             }
             return 0;
         case WM_LBUTTONUP:
-            if (self && self->m_pressed) {
+            if (self) {
                 bool inside = self->CursorInside();
-                ReleaseCapture(); // WM_CAPTURECHANGED clears the pressed state
-                if (inside && self->m_onClick) self->m_onClick(self->m_target);
+                WP_TRACE(L"overlay %p (target %p) LBUTTONUP pressed=%d inside=%d capture=%p", hwnd, self->m_target,
+                         self->m_pressed ? 1 : 0, inside ? 1 : 0, GetCapture());
+                if (self->m_pressed) {
+                    ReleaseCapture(); // WM_CAPTURECHANGED clears the pressed state
+                    if (inside && self->m_onClick) self->m_onClick(self->m_target);
+                }
             }
             return 0;
         case WM_CAPTURECHANGED:
+            WP_TRACE(L"overlay %p CAPTURECHANGED to %p", hwnd, reinterpret_cast<HWND>(lParam));
             if (self) self->SetPressed(false);
             return 0;
         case WM_MOUSEMOVE: {
@@ -281,6 +315,8 @@ LRESULT CALLBACK PinOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (self && !self->m_pressed) self->SetHovered(false);
             return 0;
         case WM_MOUSEACTIVATE:
+            WP_TRACE(L"overlay %p MOUSEACTIVATE hit %d msg 0x%x", hwnd, static_cast<int>(LOWORD(lParam)),
+                     static_cast<unsigned>(HIWORD(lParam)));
             return MA_NOACTIVATE;
         case WM_NCHITTEST:
             return HTCLIENT;

@@ -27,6 +27,11 @@ public:
     void MoveTo(RECT cellRect, UINT dpiValue);
     void Show();
     void Hide();
+    bool IsShown() const { return m_visible; }
+
+    // Forget what was drawn so the next MoveTo repaints and re-reads the title-bar colour
+    // (after a display, DPI or theme change, which can also discard layered windows' content).
+    void Invalidate();
 
     HWND Handle() const { return m_hwnd; }
     HWND TargetWindow() const { return m_target; }
@@ -56,4 +61,9 @@ private:
     // What the last Paint() drew, to skip identical repaints from the resync timer.
     RECT m_paintedRect{0, 0, 0, 0};
     unsigned m_paintedState = ~0u;
+
+    // Whether the title bar under the cell is light, and when to read it again. Reading a
+    // screen pixel makes DWM copy the composed desktop back, so it is not done on every move.
+    bool m_lightBackground = false;
+    ULONGLONG m_backgroundDueAt = 0;
 };

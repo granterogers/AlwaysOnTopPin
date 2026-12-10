@@ -4,7 +4,8 @@ name: Stress test
 # clicking, move/resize/minimize/maximize/z-order storms, ~1,400-window churn, real-app churn,
 # display scale/resolution/theme changes, a hung app, an Explorer restart and a random-use soak,
 # while sampling WinPin's CPU, memory, handles, GDI/USER objects and responsiveness.
-# By default it tests the published release, installed with the real one-line installer.
+# Run by hand it tests the published release by default, installed with the real one-line
+# installer; on a push to a work branch it builds and tests that branch.
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +19,7 @@ on:
         default: '10'
   push:
     branches: ['claude/**', 'test/**']
-    paths: ['tests/stress/**', '.github/workflows/stress.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'winpin.rc', 'tests/stress/**', '.github/workflows/stress.yml']
 
 jobs:
   stress:
@@ -31,7 +32,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     env:
-      SOURCE: ${{ inputs.source || 'release' }}
+      SOURCE: ${{ inputs.source || (github.event_name == 'push' && 'build') || 'release' }}
       SOAK: ${{ inputs.soak_minutes || '10' }}
     steps:
       - uses: actions/checkout@v4
