@@ -167,8 +167,10 @@ bool HitTestButton(HWND target, const RECT& frame, UINT dpi, int code, RECT& out
 // over empty title bar, and usually expose the controls through UIA as well. Slide the pin
 // cell left to the nearest stretch of title bar that is empty by both accounts, at most a few
 // cells, so it never sits on top of one of the app's own buttons.
+// useHitTest false: the window's hit-testing can't tell its controls from empty title bar
+// (it answers HTCLIENT everywhere), so only UIA's controls count.
 // Returns how far the cell moved (0 if it was already clear or nothing clear was found).
-int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vector<RECT>& controls) {
+int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vector<RECT>& controls, bool useHitTest) {
     const int w = cell.right - cell.left;
     const int y = (cell.top + cell.bottom) / 2;
     const int maxShift = dpi::Scale(46 * kMaxShiftCells, dpi);
@@ -196,9 +198,13 @@ int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vect
     for (int x = cell.right - 1; x >= xMin; --x) {
         bool isFree = false;
         if (!blocked(x)) {
-            int ht = HitTest(target, x, y);
-            if (ht == -1) return 0;
-            isFree = ht == HTCAPTION;
+            if (useHitTest) {
+                int ht = HitTest(target, x, y);
+                if (ht == -1) return 0;
+                isFree = ht == HTCAPTION;
+            } else {
+                isFree = true;
+            }
         }
         free.push_back(isFree ? 1 : 0);
         if (x == cell.left && free.size() == static_cast<size_t>(w)) {
@@ -242,6 +248,39 @@ bool TitleBarInfoButton(HWND target, const RECT& around, RECT& out) {
         }
     }
     return bestArea > 0;
+}
+
+// Apps that draw their whole window as web content (new Microsoft Teams) host their caption
+// buttons in a small child window of their own, flush with the frame's top-right corner, and
+// report them neither through UI Automation (empty bounds) nor through hit-testing (HTCLIENT
+// everywhere). Finds such a child and returns its leftmost third, the minimize button.
+bool CaptionHostChild(HWND target, const RECT& frame, UINT dpi, RECT& outMin) {
+    struct Search {
+        RECT frame;
+        UINT dpi;
+        RECT found;
+        bool ok;
+    } s{frame, dpi, {}, false};
+    EnumChildWindows(
+        target,
+        [](HWND child, LPARAM lp) -> BOOL {
+            auto& s = *reinterpret_cast<Search*>(lp);
+            if (!IsWindowVisible(child)) return TRUE;
+            RECT r{};
+            if (!GetWindowRect(child, &r)) return TRUE;
+            const int tol = dpi::Scale(2, s.dpi);
+            if (std::abs(r.right - s.frame.right) > tol || std::abs(r.top - s.frame.top) > tol) return TRUE;
+            int w = r.right - r.left, h = r.bottom - r.top;
+            int cell = w / 3;
+            if (h < dpi::Scale(24, s.dpi) || h > dpi::Scale(72, s.dpi)) return TRUE;
+            if (cell < dpi::Scale(32, s.dpi) || cell > dpi::Scale(72, s.dpi)) return TRUE;
+            s.found = RECT{r.left, r.top, r.left + cell, r.bottom};
+            s.ok = true;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&s));
+    if (s.ok) outMin = s.found;
+    return s.ok;
 }
 
 RECT VisibleFrame(HWND target) {
@@ -372,12 +411,12 @@ struct Finder {
             // hit-testing answer in live screen coordinates.
             RECT before = VisibleFrame(q.target);
             if (before.right > before.left && before.bottom > before.top) r.query.frame = before;
-            bool reportsButtons = false;
+            bool reportsButtons = false, captionHost = false;
             std::vector<RECT> controls;
-            r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, controls);
-            if (r.found && reportsButtons) {
+            r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, captionHost, controls);
+            if (r.found && (reportsButtons || captionHost)) {
                 RECT cell{2 * r.minRect.left - r.minRect.right, r.minRect.top, r.minRect.left, r.minRect.bottom};
-                r.shift = ShiftOffAppControls(q.target, cell, q.dpi, controls);
+                r.shift = ShiftOffAppControls(q.target, cell, q.dpi, controls, reportsButtons);
             }
             RECT after = VisibleFrame(q.target);
             r.moved = !EqualRect(&before, &after);
@@ -393,9 +432,11 @@ struct Finder {
     // UIA, checked (and if needed corrected) by hit-testing; false if neither finds the buttons.
     // reportsButtons: the window answers WM_NCHITTEST with caption-button codes, so its
     // hit-testing can also tell empty title bar (HTCAPTION) from its own controls (HTCLIENT).
+    // captionHost: found through CaptionHostChild; only UIA's controls can say where the
+    // app's own title-bar buttons are.
     // controls: the app's own title-bar controls according to UIA (empty when UIA's bounds
     // for this window can't be trusted).
-    bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
+    bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons, bool& captionHost,
                     std::vector<RECT>& controls, std::wstring* trace = nullptr);
 };
 
@@ -541,12 +582,12 @@ bool Finder::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& 
 }
 
 bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
-                               std::vector<RECT>& controls, std::wstring* trace) {
+                               bool& captionHost, std::vector<RECT>& controls, std::wstring* trace) {
     reportsButtons = false;
+    captionHost = false;
     controls.clear();
     RECT uiaRect{};
     bool uiaOk = FindMinimizeViaUia(target, frame, dpi, uiaRect, &controls, trace);
-    if (!uiaOk) controls.clear();
     bool hitTestable = CanHitTest(target);
 
     if (uiaOk) {
@@ -606,11 +647,20 @@ bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, 
         if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit) ||
             HitTestButton(target, frame, dpi, HTCLOSE, hit)) {
             if (trace) *trace += L"hit-test only\n";
+            controls.clear();
             reportsButtons = true;
             outMin = hit;
             return true;
         }
     }
+    // Neither: caption buttons in a child window of their own (Teams). UIA's controls (the
+    // walk above still saw the app's own buttons, such as Teams' avatar) keep the pin off them.
+    if (CaptionHostChild(target, frame, dpi, outMin)) {
+        if (trace) *trace += L"caption buttons in a child window\n";
+        captionHost = true;
+        return true;
+    }
+    controls.clear();
     return false;
 }
 
@@ -899,10 +949,15 @@ std::wstring ButtonLocator::Describe(HWND target) {
         return out;
     }
     RECT minRect{};
-    bool reportsButtons = false;
+    bool reportsButtons = false, captionHost = false;
     std::vector<RECT> controls;
-    bool ok = m_finder->FindButton(target, frame, dpiValue, minRect, reportsButtons, controls, &out);
+    bool ok = m_finder->FindButton(target, frame, dpiValue, minRect, reportsButtons, captionHost, controls, &out);
     if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
+    for (const RECT& c : controls) {
+        wchar_t line[128];
+        swprintf_s(line, L"app control [%ld,%ld %ldx%ld]\n", c.left, c.top, c.right - c.left, c.bottom - c.top);
+        out += line;
+    }
     swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
     out += head;
