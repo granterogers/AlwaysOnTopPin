@@ -1,0 +1,31 @@
+name: Demo recording
+
+# Records the README demo (frames + stills) on a throwaway Windows 11 VM. On demand, and on
+# pushes to work branches that change the recording itself.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+    paths: ['tests/demo/**', '.github/workflows/demo.yml']
+
+jobs:
+  record:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (scripts\build.bat)
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Record
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\demo\record-demo.ps1 -Exe build\WinPin.exe -Out demo-out
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: demo-out

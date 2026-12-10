@@ -13,6 +13,16 @@
 WindowTracker* WindowTracker::s_instance = nullptr;
 
 namespace {
+
+// Apps with their own title bar on Chromium (the current ChatGPT app, among others) drop
+// WS_CAPTION while maximized but keep their caption buttons: a maximized, resizable top-level
+// window with minimize/maximize boxes is decorated as if it still had its caption.
+bool CaptionlessMaximized(HWND hwnd, LONG_PTR style) {
+    if (!IsZoomed(hwnd)) return false;
+    if (style & WS_CHILD) return false;
+    if (!(style & WS_THICKFRAME) || !(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))) return false;
+    return !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW);
+}
 // Sweep for missed windows every this many resync ticks (2 s at the 500 ms resync).
 constexpr unsigned kSweepEveryTicks = 4;
 // After a foreground change, re-check the pins' stacking this often, for this long.
@@ -426,7 +436,7 @@ bool WindowTracker::IsEligible(HWND hwnd) const {
     if (hwnd == GetShellWindow()) return false;
 
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if (!(style & WS_CAPTION)) return false;
+    if (!(style & WS_CAPTION) && !CaptionlessMaximized(hwnd, style)) return false;
 
     BOOL cloaked = FALSE;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
@@ -439,7 +449,7 @@ bool WindowTracker::IsEligible(HWND hwnd) const {
     if (GetMonitorInfo(mon, &mi)) {
         bool matchesMonitor = wr.left == mi.rcMonitor.left && wr.top == mi.rcMonitor.top &&
                                wr.right == mi.rcMonitor.right && wr.bottom == mi.rcMonitor.bottom;
-        if (matchesMonitor && !(style & WS_CAPTION)) return false;
+        if (matchesMonitor && !(style & WS_CAPTION) && !IsZoomed(hwnd)) return false;
     }
 
     wchar_t cls[256] = {};
@@ -516,7 +526,7 @@ bool WindowTracker::IsDecoratableNow(HWND hwnd) const {
     // it was first tracked.
     if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if ((style & WS_CAPTION) != WS_CAPTION) return false;
+    if ((style & WS_CAPTION) != WS_CAPTION && !CaptionlessMaximized(hwnd, style)) return false;
 
     BOOL cloaked = FALSE;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;

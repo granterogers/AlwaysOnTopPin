@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meeting notes</title>
+<meta name="color-scheme" content="light dark">
+<style>
+  :root { --bg: #ffffff; --fg: #1f2328; --muted: #646b73; --chip: #eef2ff; --chipfg: #3a4fb8; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #202124; --fg: #e8e6e3; --muted: #9aa0a6; --chip: #2b3350; --chipfg: #b6c6ff; } }
+  html { background: var(--bg); color: var(--fg); }
+  body { font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", sans-serif; margin: 22px 28px; }
+  h1 { font: 650 22px "Segoe UI Variable Display", "Segoe UI", sans-serif; margin: 0 0 4px; }
+  .when { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+  h2 { font: 600 13px "Segoe UI", sans-serif; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 16px 0 4px; }
+  ul { margin: 0; padding-left: 20px; }
+  .chip { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--chip); color: var(--chipfg); margin-left: 6px; }
+</style>
+</head>
+<body>
+  <h1>Weekly sync</h1>
+  <div class="when">Thursday, 10:00</div>
+  <h2>Actions</h2>
+  <ul>
+    <li>Ship the onboarding flow <span class="chip">Friday</span></li>
+    <li>Review the pricing page copy</li>
+    <li>Book the offsite venue</li>
+    <li>Follow up with design on icons</li>
+  </ul>
+  <h2>Questions</h2>
+  <ul>
+    <li>Who owns the release notes?</li>
+    <li>Do we need a beta flag?</li>
+  </ul>
+</body>
+</html>

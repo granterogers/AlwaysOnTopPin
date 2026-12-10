@@ -1,0 +1,75 @@
+name: App repro
+
+# Runs WinPin next to third-party apps with custom title bars (new Microsoft Teams, ChatGPT
+# desktop) on a throwaway VM and records what WinPin's locator sees. On demand and on pushes
+# to work branches only.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+    paths: ['src/**', 'tests/apps/**', 'tests/ui/Harness.cs', '.github/workflows/apps.yml']
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        # winget (needed for the Store apps) is only on the windows-2025 image.
+        include:
+          - { os: windows-2025, app: teams }
+          - { os: windows-2022, app: teams }
+          - { os: windows-2025, app: chatgpt }
+          - { os: windows-2025, app: chatgpt-classic }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (scripts\build.bat)
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Build diagnostics probe
+        shell: pwsh
+        run: |
+          cmake -S . -B build-probe -A x64 -DWINPIN_BUILD_PROBE=ON
+          cmake --build build-probe --config Release --target WinPinProbe
+
+      - name: Install new Teams
+        if: matrix.app == 'teams'
+        shell: powershell
+        continue-on-error: true
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force app-dl | Out-Null
+          try {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2196106' -OutFile app-dl\MSTeams-x64.msix -UseBasicParsing
+            Add-AppxPackage -Path app-dl\MSTeams-x64.msix -ErrorAction Stop
+          } catch {
+            Write-Host "MSIX install failed: $_"
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2243204&clcid=0x409' -OutFile app-dl\teamsbootstrapper.exe -UseBasicParsing
+            & app-dl\teamsbootstrapper.exe -p
+          }
+          Get-AppxPackage -Name MSTeams | Format-List Name, Version, PackageFullName
+
+      - name: Install ChatGPT (Microsoft Store)
+        if: startsWith(matrix.app, 'chatgpt')
+        shell: powershell
+        continue-on-error: true
+        run: |
+          # 9PLM9XGG6VKS: the current ChatGPT app; 9NT1R1C2HH7J: ChatGPT Classic.
+          $id = if ('${{ matrix.app }}' -eq 'chatgpt') { '9PLM9XGG6VKS' } else { '9NT1R1C2HH7J' }
+          winget install --id $id --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage | Where-Object Name -match 'ChatGPT|OpenAI' | Format-List Name, Version, PackageFullName, InstallLocation
+
+      - name: Run repro
+        shell: powershell
+        timeout-minutes: 15
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\apps\run-app.ps1 -App ${{ matrix.app }} -Exe build\WinPin.exe -Out app-out -ScaleStep 1 -Probe build-probe\Release\WinPinProbe.exe
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-${{ matrix.os }}
+          path: app-out
