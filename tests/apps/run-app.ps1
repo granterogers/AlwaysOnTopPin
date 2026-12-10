@@ -1,14 +1,15 @@
-# Reproduces WinPin on a third-party app with a custom title bar (new Microsoft Teams, ChatGPT
-# desktop) on a throwaway CI VM. Never run on a desktop someone is using: it moves windows
+# Runs WinPin next to an installed third-party app (new Teams, ChatGPT, Slack, ...) on a
+# throwaway CI VM. Never run on a desktop someone is using: it moves windows
 # and the mouse.
 #
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\apps\run-app.ps1 -App teams -Exe build\WinPin.exe -Out out [-Probe ...]
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\apps\run-app.ps1 -App teams -StartName '^Microsoft Teams' -Exe build\WinPin.exe -Out out [-Probe ...]
 #
 # Records, for every visible window of the app: its styles, the pin WinPin draws, what WinPin's
 # locator sees (probe), the UIA elements in the top-right corner, WM_NCHITTEST along the
 # caption row, title-bar info and zoomed screenshots, plus WinPin's trace.
 param(
-    [Parameter(Mandatory)] [ValidateSet('teams', 'chatgpt', 'chatgpt-classic')] [string]$App,
+    [Parameter(Mandatory)] [string]$App,          # label for the report
+    [Parameter(Mandatory)] [string]$StartName,    # regex over Start menu app names (Get-StartApps)
     [Parameter(Mandatory)] [string]$Exe,
     [Parameter(Mandatory)] [string]$Out,
     [int]$ScaleStep = 1,
@@ -81,17 +82,9 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Log "Screen $($screen.Width)x$($screen.Height), DPI $([H]::PrimaryDpi()); OS $((Get-CimInstance Win32_OperatingSystem).Version)"
 Log "Minimized $([H]::ClearDesktop()) windows"
 
-Log "Installed packages: $((Get-AppxPackage | Where-Object { $_.Name -match 'Teams|ChatGPT|OpenAI' } | ForEach-Object { $_.PackageFullName }) -join ', ')"
-switch ($App) {
-    'teams' { $pkg = Get-AppxPackage -Name MSTeams }
-    'chatgpt' { $pkg = Get-AppxPackage | Where-Object { $_.Name -match 'ChatGPT|OpenAI' -and $_.Name -notmatch 'Desktop$' } }
-    'chatgpt-classic' { $pkg = Get-AppxPackage -Name 'OpenAI.ChatGPT-Desktop' }
-}
-$pkg = $pkg | Select-Object -First 1
-Log "Package: $($pkg.PackageFullName) at $($pkg.InstallLocation)"
-$startApp = Get-StartApps | Where-Object { $_.AppID -like "$($pkg.PackageFamilyName)!*" } | Select-Object -First 1
+$startApp = Get-StartApps | Where-Object { $_.Name -match $StartName } | Select-Object -First 1
 Log "Start app: $($startApp.Name) $($startApp.AppID)"
-if (-not $startApp) { Log 'App is not installed'; exit 1 }
+if (-not $startApp) { Log "No Start menu app matches '$StartName'. Start apps:`n$((Get-StartApps | ForEach-Object { $_.Name }) -join ', ')"; exit 1 }
 
 $env:WINPIN_TRACE = "$Out\winpin-trace.log"
 $winpin = Start-Process -FilePath $Exe -PassThru
@@ -99,15 +92,22 @@ Remove-Item Env:\WINPIN_TRACE
 Start-Sleep 2
 Log "WinPin pid $($winpin.Id)"
 
+# The app's windows: those of processes that didn't exist before the launch (minus the shell
+# helpers a launch can start).
+$baseline = @{}; Get-Process | ForEach-Object { $baseline[$_.Id] = $true }
 Start-Process explorer.exe "shell:AppsFolder\$($startApp.AppID)"
-
-# The app's windows: those of processes running from the package's folder.
+$ignore = '^(explorer|powershell|conhost|WinPin|WinPinProbe|ShellExperienceHost|SearchHost|StartMenuExperienceHost|RuntimeBroker|backgroundTaskHost|dllhost|SystemSettings|TextInputHost|ApplicationFrameHost)$'
 function AppWindows() {
     [H]::TopLevel($true) | Where-Object {
-        $path = (Get-Process -Id ([H]::PidOf($_)) -ErrorAction SilentlyContinue).Path
-        $path -and $path.StartsWith($pkg.InstallLocation, [StringComparison]::OrdinalIgnoreCase)
+        $p = [H]::PidOf($_)
+        $name = (Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName
+        $cls = [H]::ClassOf($_)
+        # UWP apps live in ApplicationFrameWindow, owned by ApplicationFrameHost.
+        (-not $baseline.ContainsKey($p) -and $name -and $name -notmatch $ignore) -or
+            ($cls -eq 'ApplicationFrameWindow' -and [H]::TitleOf($_) -match $StartName.TrimStart('^'))
     }
 }
+$verdict = [ordered]@{ app = $App; startApp = $startApp.Name; windows = 0; pinShown = 0; pinOnButton = 0; clickPinned = $null; notes = @() }
 
 $script:shotIdx = 0
 function Capture($tag) {
@@ -117,7 +117,15 @@ function Capture($tag) {
         $n = '{0:D2}-{1}' -f $script:shotIdx, $tag
         Log "--- $n hwnd=0x$('{0:X}' -f $h.ToInt64()) class=$([H]::ClassOf($h)) title='$([H]::TitleOf($h))' frame=$f zoomed=$([H]::IsZoomed($h)) dpi=$([H]::GetDpiForWindow($h)) style=0x$('{0:X}' -f [H]::Style($h)) ex=0x$('{0:X}' -f [H]::ExStyle($h)) topmost=$([H]::IsTopmost($h))"
         if ($f.Right - $f.Left -lt 200 -or $f.Bottom - $f.Top -lt 100) { continue }
-        Log "pin=$([H]::PinFor($h))"
+        $pin = [H]::PinFor($h)
+        Log "pin=$pin"
+        $script:verdict.windows++
+        if ($pin.Right -gt 0) {
+            $script:verdict.pinShown++
+            $c = [H]::HitAt($h, [int](($pin.Left + $pin.Right) / 2), [int](($pin.Top + $pin.Bottom) / 2))
+            Log "under pin centre: $c"
+            if ($c -in 'MIN', 'MAX', 'CLOSE') { $script:verdict.pinOnButton++; $script:verdict.notes += "$tag pin on $c" }
+        } else { $script:verdict.notes += "$tag no pin" }
         Log "titleBarInfo: $([H]::TitleBarInfo($h))"
         Log "dwmCaptionButtons: $([H]::CaptionButtonBounds($h))"
         $dpi = [H]::GetDpiForWindow($h)
@@ -150,6 +158,7 @@ if ($main) {
         Log "under pin centre: $([H]::HitAt($main, $cx, $cy))"
         [H]::Click($cx, $cy); Start-Sleep 2
         Log "topmost after click: $([H]::IsTopmost($main))"
+        $verdict.clickPinned = [H]::IsTopmost($main)
         [H]::MoveMouse(10, $screen.Height - 300); Start-Sleep 1
         Capture 'pinned'
     }
@@ -158,4 +167,6 @@ if ($main) {
 }
 [H]::Shot(0, 0, $screen.Width, $screen.Height, "$Out\desktop.png", 1)
 Stop-Process -Id $winpin.Id -Force -ErrorAction SilentlyContinue
+$verdict | ConvertTo-Json | Set-Content "$Out\verdict.json" -Encoding UTF8
+Log "verdict: $($verdict | ConvertTo-Json -Compress)"
 Log 'done'
