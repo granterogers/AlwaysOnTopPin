@@ -283,6 +283,23 @@ bool CaptionHostChild(HWND target, const RECT& frame, UINT dpi, RECT& outMin) {
     return s.ok;
 }
 
+// The minimize button according to the window itself (WM_GETTITLEBARINFOEX), or false if it
+// has none or doesn't answer.
+bool TitleBarInfoMinimize(HWND target, RECT& out) {
+    TITLEBARINFOEX tbi{};
+    tbi.cbSize = sizeof(tbi);
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(target, WM_GETTITLEBARINFOEX, 0, reinterpret_cast<LPARAM>(&tbi), SMTO_ABORTIFHUNG, 100,
+                             &result)) {
+        return false;
+    }
+    if (tbi.rgstate[2] & (STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN | STATE_SYSTEM_UNAVAILABLE)) return false;
+    const RECT& r = tbi.rgrect[2];
+    if (r.right <= r.left || r.bottom <= r.top) return false;
+    out = r;
+    return true;
+}
+
 RECT VisibleFrame(HWND target) {
     RECT frame{};
     if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
@@ -644,12 +661,23 @@ bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, 
     // No usable UIA answer: ask the window directly.
     if (hitTestable) {
         RECT hit{};
-        if (HitTestButton(target, frame, dpi, HTMINBUTTON, hit) ||
-            HitTestButton(target, frame, dpi, HTCLOSE, hit)) {
+        bool hitMin = HitTestButton(target, frame, dpi, HTMINBUTTON, hit);
+        if (hitMin || HitTestButton(target, frame, dpi, HTCLOSE, hit)) {
             if (trace) *trace += L"hit-test only\n";
             controls.clear();
             reportsButtons = true;
             outMin = hit;
+            // A standard frame (ChatGPT Classic) answers hit-tests from DefWindowProc's
+            // classic metrics: buttons narrower than, and offset from, the ones DWM draws.
+            // Its title-bar info has the drawn ones; use that minimize when it overlaps and
+            // is clearly wider.
+            RECT tb{};
+            if (hitMin && TitleBarInfoMinimize(target, tb) && tb.left < hit.right && tb.right > hit.left &&
+                (hit.right - hit.left) * 10 < (tb.right - tb.left) * 9 && tb.right <= frame.right &&
+                tb.top < frame.top + dpi::Scale(14, dpi)) {
+                if (trace) *trace += L"title-bar info overrides hit-test (classic metrics)\n";
+                outMin = tb;
+            }
             return true;
         }
     }
