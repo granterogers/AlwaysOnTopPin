@@ -124,6 +124,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (g_updater && g_updater->OnResult(lParam)) DestroyWindow(hwnd);
             return 0;
 
+        case WM_WINPIN_LOCATED:
+            if (g_tracker) g_tracker->OnLocated(lParam);
+            return 0;
+
         case WM_WINPIN_TRAYICON:
             if (g_tray) g_tray->HandleTrayMessage(lParam);
             return 0;
@@ -210,7 +214,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
         g_tray->NotifyBalloon(L"WinPin", L"Run WinPin as administrator to pin elevated windows.");
     };
 
-    g_tracker->Start();
+    g_tracker->Start(hiddenWnd);
     g_tray->Show();
     SetTimer(hiddenWnd, kResyncTimerId, kResyncIntervalMs, nullptr);
 

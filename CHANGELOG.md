@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.1.0
+
+Reliability release from a stress test of v2.0 (50-window floods, ~1,400-window churn,
+move/resize/state storms, display and theme changes, a frozen app, an Explorer restart and a
+random-use soak, on Windows 11 and Windows 10).
+
+- **Pin clicks register reliably.** WinPin's main thread no longer stalls (up to a second at
+  a time with many windows open, once for a full minute), so a pin is back on top of its window
+  right after the window is activated and every click is handled at once:
+  - Finding the caption buttons (UI Automation and hit-testing) runs on a background thread,
+    with a quick check first that the app is responding; a lookup that gets stuck is
+    abandoned. The pin uses its last known or estimated position meanwhile.
+  - The title-bar colour under the pins is read for all pins in one screen capture every
+    few seconds instead of once per pin and repaint (each read waits a screen refresh).
+  - Windows that opened together no longer re-check their caption buttons all at once.
+  - After a window comes to the front, its pin is re-stacked above it for a moment, as the
+    window can be raised after the change is announced.
+  - A click toggles from the window's real state, even if something else changed it.
+- **Windows that open while their app is busy get their pin**, from an estimate at first,
+  corrected once the app answers. A sweep every 2 seconds also picks up windows whose events
+  were missed and removes pins of windows that are gone.
+- **A frozen app no longer stops other windows' pins** from following them.
+- **The tray icon comes back after Explorer restarts.**
+- **Display, scale and theme changes** re-measure every window's caption buttons and
+  repaint every pin.
+
 ## v2.0.0
 
 WinPin now installs with one command and keeps itself up to date, and the pin looks and

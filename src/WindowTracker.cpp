@@ -5,8 +5,10 @@
 #include "ZOrder.h"
 #include "Trace.h"
 #include <dwmapi.h>
+#include <algorithm>
 #include <string>
 #include <cstdlib>
+#include <vector>
 
 WindowTracker* WindowTracker::s_instance = nullptr;
 
@@ -16,6 +18,8 @@ constexpr unsigned kSweepEveryTicks = 4;
 // After a foreground change, re-check the pins' stacking this often, for this long.
 constexpr UINT kBurstIntervalMs = 40;
 constexpr ULONGLONG kBurstDurationMs = 1200;
+// Largest screen area read back in one go when sampling title-bar colours (pixels).
+constexpr LONGLONG kMaxSamplePixels = 4000000;
 
 // The window's title for the trace, without sending it a message (it may be hung).
 std::wstring TitleForTrace(HWND hwnd) {
@@ -34,8 +38,8 @@ WindowTracker::~WindowTracker() {
     if (s_instance == this) s_instance = nullptr;
 }
 
-void WindowTracker::Start() {
-    m_locator.Init();
+void WindowTracker::Start(HWND msgWnd) {
+    m_locator.InitAsync(msgWnd, WM_WINPIN_LOCATED);
 
     m_hookLifecycle = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, nullptr,
                                        &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
@@ -113,8 +117,88 @@ void WindowTracker::OnTimerTick() {
     for (auto& [hwnd, tracked] : m_tracked) {
         if (tracked.visible) RepositionOverlay(hwnd);
     }
+    m_locator.CheckWorker();
+    SampleBackgrounds(false);
     ULONGLONG took = GetTickCount64() - start;
     if (took >= 100) WP_TRACE(L"slow resync: %llu ms for %zu windows", took, m_tracked.size());
+}
+
+void WindowTracker::OnLocated(LPARAM result) {
+    HWND hwnd = m_locator.OnResult(result);
+    if (!hwnd || !m_enabled) return;
+    auto it = m_tracked.find(hwnd);
+    if (it != m_tracked.end() && it->second.visible) RepositionOverlay(hwnd);
+}
+
+void WindowTracker::SampleBackgrounds(bool force) {
+    ULONGLONG now = GetTickCount64();
+    struct Point {
+        PinOverlay* overlay;
+        POINT pt;
+    };
+    std::vector<Point> points;
+    bool due = force;
+    for (auto& [hwnd, t] : m_tracked) {
+        if (!t.visible || !t.overlay->IsShown()) continue;
+        due = due || t.overlay->BackgroundDue(now);
+        POINT pt = t.overlay->BackgroundPoint();
+        if (MonitorFromPoint(pt, MONITOR_DEFAULTTONULL)) points.push_back({t.overlay.get(), pt});
+    }
+    if (!due || points.empty()) return;
+
+    // Each read waits for DWM, however small, so read every pin's point at once (they all get
+    // a fresh colour), in as few captures as fit kMaxSamplePixels.
+    LARGE_INTEGER t0, t1, freq;
+    QueryPerformanceCounter(&t0);
+    std::sort(points.begin(), points.end(), [](const Point& a, const Point& b) { return a.pt.y < b.pt.y; });
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    int captures = 0;
+    for (size_t i = 0; i < points.size();) {
+        LONG left = points[i].pt.x, right = left + 1, top = points[i].pt.y, bottom = top + 1;
+        size_t j = i;
+        while (j + 1 < points.size()) {
+            const POINT& p = points[j + 1].pt;
+            LONG l = std::min(left, p.x), r = std::max(right, p.x + 1), b = p.y + 1;
+            if (static_cast<LONGLONG>(r - l) * (b - top) > kMaxSamplePixels) break;
+            left = l;
+            right = r;
+            bottom = b;
+            ++j;
+        }
+        int w = right - left, h = bottom - top;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (dib && bits) {
+            HGDIOBJ old = SelectObject(mem, dib);
+            // No CAPTUREBLT: layered windows (our own pins) are left out of the copy.
+            if (BitBlt(mem, 0, 0, w, h, screen, left, top, SRCCOPY)) {
+                GdiFlush();
+                const auto* px = static_cast<const BYTE*>(bits);
+                for (size_t k = i; k <= j; ++k) {
+                    const BYTE* p = px + (static_cast<size_t>(points[k].pt.y - top) * w + (points[k].pt.x - left)) * 4;
+                    points[k].overlay->SetBackground(RGB(p[2], p[1], p[0]), now);
+                }
+            }
+            SelectObject(mem, old);
+            ++captures;
+        }
+        if (dib) DeleteObject(dib);
+        i = j + 1;
+    }
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    QueryPerformanceCounter(&t1);
+    QueryPerformanceFrequency(&freq);
+    double ms = (t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart;
+    if (ms >= 40) WP_TRACE(L"title-bar colours: %zu pins, %d captures, %.1f ms", points.size(), captures, ms);
 }
 
 void WindowTracker::OnDisplayChanged() {
@@ -128,6 +212,7 @@ void WindowTracker::OnDisplayChanged() {
     for (auto& [hwnd, tracked] : m_tracked) {
         if (tracked.visible) RepositionOverlay(hwnd);
     }
+    SampleBackgrounds(true);
 }
 
 void WindowTracker::Sweep() {

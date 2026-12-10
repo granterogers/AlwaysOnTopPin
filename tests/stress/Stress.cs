@@ -89,6 +89,8 @@ public static class S {
         return r;
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    public static uint WindowDpi(IntPtr h) { return GetDpiForWindow(h); }
     // WinPin's hidden main window: top-level from v2.1, message-only before.
     public static IntPtr MainWindow(int pid) {
         foreach (var h in ZOrder()) if (PidOf(h) == pid && ClassOf(h) == "WinPinMainWnd") return h;

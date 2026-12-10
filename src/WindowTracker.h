@@ -10,14 +10,19 @@
 
 class Config;
 
+// Posted to the tracker's message window when a background caption-button lookup finishes.
+#define WM_WINPIN_LOCATED (WM_APP + 3)
+
 // Owns SetWinEventHook subscriptions, window eligibility checks, and the HWND -> PinOverlay map.
 class WindowTracker {
 public:
     WindowTracker(HINSTANCE hInstance, Config& config);
     ~WindowTracker();
 
-    void Start();
+    // msgWnd receives WM_WINPIN_LOCATED; pass it to OnLocated.
+    void Start(HWND msgWnd);
     void Stop();
+    void OnLocated(LPARAM result);
 
     void SetEnabled(bool enabled);
     bool IsEnabled() const { return m_enabled; }
@@ -72,6 +77,10 @@ private:
     // For a moment after a foreground change, keep checking that every pin is still directly
     // above its window: the newly activated window can be raised after the change is
     // announced, which would leave its own pin underneath it until the next resync.
+    // Reads the title-bar colour under every visible pin in one screen capture, when any is
+    // due (see PinOverlay::BackgroundDue) or force is set.
+    void SampleBackgrounds(bool force);
+
     void StartRestackBurst();
     void OnRestackBurst();
     static void CALLBACK RestackBurstProc(HWND, UINT, UINT_PTR, DWORD);

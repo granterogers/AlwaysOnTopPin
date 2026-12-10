@@ -3,6 +3,7 @@
 #include "dpi_utils.h"
 #include "Trace.h"
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
@@ -15,7 +16,7 @@ constexpr wchar_t kClassName[] = L"WinPinOverlayWnd";
 // How often the title-bar colour under a pin is read again while nothing else changes (an
 // app switching between light and dark), and how long after an activation change (the title
 // bar repaints in its active / inactive colour a moment after the change is announced).
-constexpr ULONGLONG kBackgroundRecheckMs = 4000;
+constexpr ULONGLONG kBackgroundRecheckMs = 5000;
 constexpr ULONGLONG kBackgroundAfterActivationMs = 150;
 
 // Glyph ink size in logical px (longest side). The native minimize / maximize / close glyphs
@@ -68,6 +69,12 @@ PinOverlay::PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND
         nullptr, nullptr, hInstance, nullptr);
     SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
+    // First guess at the title bar's colour, until the tracker reads it from the screen.
+    BOOL dark = FALSE;
+    if (SUCCEEDED(DwmGetWindowAttribute(target, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark)))) {
+        m_lightBackground = !dark;
+    }
+
     // Tooltip, like the native caption buttons have.
     m_tooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, TOOLTIPS_CLASSW, nullptr,
                                 WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
@@ -110,6 +117,14 @@ void PinOverlay::SetActive(bool active) {
     if (m_active == active) return;
     m_active = active;
     m_backgroundDueAt = GetTickCount64() + kBackgroundAfterActivationMs;
+    Paint(false);
+}
+
+void PinOverlay::SetBackground(COLORREF color, ULONGLONG now) {
+    m_backgroundDueAt = now + kBackgroundRecheckMs;
+    bool light = Luma(color) > 150;
+    if (light == m_lightBackground) return;
+    m_lightBackground = light;
     Paint(false);
 }
 
@@ -168,22 +183,10 @@ void PinOverlay::Paint(bool force) {
     if (w < 1 || h < 1) return;
     POINT topLeft{m_lastRect.left, m_lastRect.top};
 
-    // Pick the ink from whatever title-bar colour is actually under the cell (works for any
-    // app's theme, including custom-drawn title bars). GDI's screen read-back does not
-    // include layered windows, so our own overlay never contaminates the sample. A plain move
-    // keeps the cell over the same title bar, so the colour is read again only when the cell
-    // changes size, the activation changed, or now and then.
-    const ULONGLONG now = GetTickCount64();
+    // A cell that changed size may now sit over a different title bar: read its colour again
+    // with the next batch (BackgroundDue). Until then, draw with the last known colour.
     bool resized = (m_paintedRect.right - m_paintedRect.left) != w || (m_paintedRect.bottom - m_paintedRect.top) != h;
-    if (force || resized || now >= m_backgroundDueAt) {
-        HDC sdc = GetDC(nullptr);
-        COLORREF background = GetPixel(sdc, topLeft.x + 1, topLeft.y + 1);
-        ReleaseDC(nullptr, sdc);
-        ULONGLONG took = GetTickCount64() - now;
-        if (took >= 15) WP_TRACE(L"slow GetPixel %llu ms (overlay %p)", took, m_hwnd);
-        if (background != CLR_INVALID) m_lightBackground = Luma(background) > 150;
-        m_backgroundDueAt = now + kBackgroundRecheckMs;
-    }
+    if (resized) m_backgroundDueAt = 0;
     bool lightBackground = m_lightBackground;
 
     unsigned state = (m_pinned ? 1u : 0u) | (m_hovered ? 2u : 0u) | (m_pressed ? 4u : 0u) |

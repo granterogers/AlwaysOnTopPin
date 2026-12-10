@@ -75,18 +75,27 @@ function Shot($name) { [H]::Shot(0, 0, $script:screen.Width, $script:screen.Heig
 function Grid() { return @([S]::Titled('WPS g') | Sort-Object { [S]::TitleOf($_) }) }
 function Center($r) { return @{ X = [int](($r.Left + $r.Right) / 2); Y = [int](($r.Top + $r.Bottom) / 2) } }
 function PinRect($h) { $p = [S]::PinOf($h); if ($p -eq [IntPtr]::Zero) { return $null }; return [S]::Rect($p) }
-# Clicks h's pin (activating h first so nothing covers it); returns $true if the topmost state flipped.
+# Clicks h's pin after activating h. Returns 'ok' if the topmost state flipped, 'missed' if not,
+# or 'covered' without clicking if another window covers the pin (a pinned window over an
+# unpinned one does, as it should, so a user couldn't click it either). A pin found beneath
+# its own window is clicked anyway and counts as a miss if the click doesn't toggle.
 function TogglePin($h) {
     [S]::ActivateFast($h); Start-Sleep -Milliseconds 200
     $r = PinRect $h
     if ($null -eq $r) { Start-Sleep -Milliseconds 800; $r = PinRect $h }
-    if ($null -eq $r) { return $false }
-    $before = [S]::IsTopmost($h); $c = Center $r
+    if ($null -eq $r) { return 'missed' }
+    $c = Center $r
+    $pt = New-Object H+POINT; $pt.X = $c.X; $pt.Y = $c.Y
+    $root = [H]::GetAncestor([H]::WindowFromPoint($pt), 2)
+    if ($root -ne [S]::PinOf($h) -and $root -ne $h) { return 'covered' }
+    $before = [S]::IsTopmost($h)
     [S]::Clicks($c.X, $c.Y, 1, 0); Start-Sleep -Milliseconds 250
-    $flipped = ([S]::IsTopmost($h) -ne $before)
-    if (-not $flipped -and $script:clickDiag -lt 3) { $script:clickDiag++; Log "  click did not toggle '$([S]::TitleOf($h))' pin $r; $(UnderCursor $c)" }
-    return $flipped
+    if ([S]::IsTopmost($h) -ne $before) { return 'ok' }
+    if ($script:clickDiag -lt 3) { $script:clickDiag++; Log "  click did not toggle '$([S]::TitleOf($h))' pin $r; $(UnderCursor $c)" }
+    return 'missed'
 }
+# Unpins every stress window through the API, so a phase starts from a known state.
+function UnpinAll() { foreach ($h in Grid) { if ([S]::IsTopmost($h)) { [void][S]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x13) } }; Start-Sleep 1 }
 $script:clickDiag = 0
 # What is under the pointer at c: the root window's class, title and process.
 function UnderCursor($c) {
@@ -246,18 +255,23 @@ EndPhase
 # ---------------------------------------------------------------- 3. pin and unpin every window
 if (Want @('pin-all')) {
 Phase 'pin-all'
-$ok = 0; $bad = @()
-foreach ($h in Grid) { if (TogglePin $h) { $ok++ } else { $bad += [S]::TitleOf($h) } }
-Note 'pinned' "$ok of $((Grid).Count) toggled on"
-if ($bad.Count) { Fail "did not pin: $($bad -join ', ')" }
+UnpinAll
+# The grid's two layers overlap, so once the first windows are pinned (always on top) some
+# later windows' pins are underneath them: those are reported as covered, not clicked.
+$ok = 0; $covered = 0; $bad = @()
+foreach ($h in Grid) { switch (TogglePin $h) { 'ok' { $ok++ } 'covered' { $covered++ } default { $bad += [S]::TitleOf($h) } } }
+Note 'pinned' "$ok of $((Grid).Count) toggled on, $covered covered by pinned windows"
+if ($bad.Count) { Fail "click did not pin: $($bad -join ', ')" }
 [H]::MoveMouse(5, $screen.Height - 5)
-$c = Check 'placement (all pinned)' 'WPS g' 15
-if ($c.audit.Pinned -ne 50 -or $c.audit.Borders -ne 50) { Fail "expected 50 pinned windows and 50 borders, saw $($c.audit.Pinned) and $($c.audit.Borders)" }
+$c = Check 'placement (pinned)' 'WPS g' 15
+if ($c.audit.Pinned -ne $ok -or $c.audit.Borders -ne $ok) { Fail "expected $ok pinned windows and $ok borders, saw $($c.audit.Pinned) and $($c.audit.Borders)" }
 Shot '20-all-pinned'
-$ok = 0; $bad = @()
-foreach ($h in Grid) { if (TogglePin $h) { $ok++ } else { $bad += [S]::TitleOf($h) } }
-Note 'unpinned' "$ok of $((Grid).Count) toggled off"
-if ($bad.Count) { Fail "did not unpin: $($bad -join ', ')" }
+$pinnedNow = @(Grid | Where-Object { [S]::IsTopmost($_) })
+$ok = 0; $covered = 0; $bad = @()
+foreach ($h in $pinnedNow) { switch (TogglePin $h) { 'ok' { $ok++ } 'covered' { $covered++ } default { $bad += [S]::TitleOf($h) } } }
+Note 'unpinned' "$ok of $($pinnedNow.Count) toggled off, $covered covered by pinned windows"
+if ($bad.Count) { Fail "click did not unpin: $($bad -join ', ')" }
+UnpinAll
 [H]::MoveMouse(5, $screen.Height - 5)
 $c = Check 'placement (all unpinned)' 'WPS g' 15
 if ($c.audit.Pinned -ne 0 -or $c.audit.Borders -ne 0) { Fail "expected nothing pinned, saw $($c.audit.Pinned) pinned and $($c.audit.Borders) borders" }
@@ -267,6 +281,7 @@ EndPhase
 # ---------------------------------------------------------------- 4. rapid clicking on one pin
 if (Want @('rapid-toggle')) {
 Phase 'rapid-toggle'
+UnpinAll
 $h = (Grid)[0]
 [S]::ActivateFast($h); Start-Sleep -Milliseconds 400
 $r = PinRect $h; $cc = Center $r
@@ -311,14 +326,15 @@ EndPhase
 # ---------------------------------------------------------------- 6. real mouse drags
 if (Want @('drag')) {
 Phase 'drag'
+UnpinAll
 $h = (Grid)[1]
 [void][S]::SetWindowPos($h, [IntPtr]::Zero, 200, 200, 640, 400, 0x14); [S]::ActivateFast($h); Start-Sleep 1
 Note 'unpinned drag' ([S]::Drag($h, 700, 300, 60, 16))
 $c = Check 'placement after drag' 'WPS g' 10
-if (TogglePin $h) { Start-Sleep -Milliseconds 500; Note 'pinned drag' ([S]::Drag($h, -650, -250, 60, 16)) } else { Fail 'could not pin the window for the pinned drag' }
+if ((TogglePin $h) -eq 'ok') { Start-Sleep -Milliseconds 500; Note 'pinned drag' ([S]::Drag($h, -650, -250, 60, 16)) } else { Fail 'could not pin the window for the pinned drag' }
 $c = Check 'placement after pinned drag' 'WPS g' 10
 if ([S]::CountVisible('WinPinBorderWnd') -ne 1) { Fail "expected 1 border after the pinned drag, saw $([S]::CountVisible('WinPinBorderWnd'))" }
-if (-not (TogglePin $h)) { Fail 'could not unpin after drag' }
+if ((TogglePin $h) -ne 'ok') { Fail 'could not unpin after drag' }
 EndPhase
 }
 
@@ -344,6 +360,7 @@ EndPhase
 # ---------------------------------------------------------------- 8. z-order storm
 if (Want @('zorder-storm')) {
 Phase 'zorder-storm'
+UnpinAll
 $all = @(Grid)
 $pinned = @($all | Select-Object -First 5)
 foreach ($h in $pinned) { [void](TogglePin $h) }
@@ -358,7 +375,7 @@ foreach ($k in 1..3) {
 }
 $c = Check 'placement' 'WPS g' 10
 Shot '40-zorder'
-foreach ($h in $pinned) { [void](TogglePin $h) }
+UnpinAll
 EndPhase
 }
 
@@ -432,6 +449,13 @@ foreach ($s in $steps) {
     Log "  SetScaleStep($s) -> $([H]::SetScaleStep($s)), DPI now $([H]::PrimaryDpi())"
     Start-Sleep 5
     $c = Check "placement at scale step $s (DPI $([H]::PrimaryDpi()))" 'WPS g' 20
+    if (-not $c.ok) {
+        Shot "display-scale-step-$s"
+        foreach ($h in @(Grid | Where-Object { [S]::TitleOf($_) -match ' tool$' } | Select-Object -First 3)) {
+            $want = New-Object S+RECT; $has = [S]::Expected($h, [ref]$want); $pin = PinRect $h
+            Info ("  '{0}': window DPI {1}, frame {2}, caption buttons say pin {3}, pin {4}" -f [S]::TitleOf($h), [S]::WindowDpi($h), [S]::Frame($h), $(if ($has) { $want } else { 'n/a' }), $pin)
+        }
+    }
 }
 foreach ($res in @(@(1600, 900), @(1920, 1080))) {
     Log "  SetResolution($($res[0])x$($res[1])) -> $([H]::SetResolution($res[0], $res[1]))"
@@ -522,7 +546,7 @@ EndPhase
 if (Want @('soak')) {
 Phase 'soak'
 $appProcs = New-Object System.Collections.ArrayList
-$counts = [ordered]@{ activate = 0; move = 0; resize = 0; minimize = 0; restore = 0; maximize = 0; pin = 0; pinFailed = 0; appOpen = 0; appClose = 0 }
+$counts = [ordered]@{ activate = 0; move = 0; resize = 0; minimize = 0; restore = 0; maximize = 0; pin = 0; pinCovered = 0; pinFailed = 0; appOpen = 0; appClose = 0 }
 $minimized = New-Object System.Collections.ArrayList
 $audits = @(); $zviol = 0; $nextCheck = 30
 $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -547,7 +571,13 @@ while ($sw.Elapsed.TotalMinutes -lt $SoakMinutes) {
     elseif ($roll -lt 68) {
         if ([S]::TitleOf($h) -match ' (light|dark)$') { if ([S]::IsZoomed($h)) { [void][S]::ShowWindow($h, 9) } else { [void][S]::ShowWindow($h, 3) }; $counts.maximize++ }
     }
-    elseif ($roll -lt 84) { if (TogglePin $h) { $counts.pin++ } else { $counts.pinFailed++; Info "pin click on '$([S]::TitleOf($h))' did not toggle (zoomed=$([S]::IsZoomed($h)))" } }
+    elseif ($roll -lt 84) {
+        switch (TogglePin $h) {
+            'ok' { $counts.pin++ }
+            'covered' { $counts.pinCovered++ }
+            default { $counts.pinFailed++; Info "pin click on '$([S]::TitleOf($h))' did not toggle (zoomed=$([S]::IsZoomed($h)))" }
+        }
+    }
     else {
         if ($appProcs.Count -lt 4 -and $rnd.Next(2) -eq 0) {
             $p = if ($rnd.Next(2) -eq 0) { Start-Process notepad.exe -PassThru } else { Start-Process cmd.exe -ArgumentList '/k title WPS-soak-console' -PassThru }

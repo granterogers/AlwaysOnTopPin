@@ -7,6 +7,11 @@
 #include <oleauto.h>
 #include <uiautomation.h>
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -18,6 +23,8 @@ namespace {
 // soon a window that fell back to geometry is retried (UIA trees are often built lazily
 // after the window first appears).
 constexpr ULONGLONG kRevalidateMs = 10000;
+// Spread revalidations of windows that appeared together over this much extra time.
+constexpr ULONGLONG kRevalidateJitterMs = 5000;
 constexpr ULONGLONG kRetryFallbackMs = 2000;
 // While a window is being resized, re-query at most this often (the cached top-right-anchored
 // offsets stay correct during a resize, so the pin keeps tracking in between).
@@ -30,6 +37,11 @@ constexpr int kSettleSteps = 2;
 // doesn't is left alone for kBusyBackoffMs (the pin keeps its last or estimated position).
 constexpr UINT kResponsiveTimeoutMs = 50;
 constexpr ULONGLONG kBusyBackoffMs = 1000;
+// A background lookup still running after this long is abandoned (it may never return: a
+// UI Automation call into an app that is going away has been seen to block for a minute), and
+// that window is not looked up again for kStuckAvoidMs.
+constexpr ULONGLONG kStuckMs = 2500;
+constexpr ULONGLONG kStuckAvoidMs = 30000;
 // UI Automation's own limits for one cross-process call (defaults: 2 s to connect, 20 s per
 // call), so an app that stops answering mid-walk costs at most about this long.
 constexpr DWORD kUiaConnectionTimeoutMs = 500;
@@ -207,79 +219,149 @@ RECT VisibleFrame(HWND target) {
     return frame;
 }
 
+
+ULONGLONG RevalidateMs(HWND target) {
+    return kRevalidateMs + (reinterpret_cast<ULONG_PTR>(target) >> 4) % kRevalidateJitterMs;
+}
+
+RECT GeometricMinimize(HWND target, const RECT& frame, UINT dpiValue) {
+    // Standard Windows 10/11 caption buttons are 46 logical px wide, flush with the visible
+    // frame's right edge, and span the caption plus the top frame (only the caption when the
+    // window is maximized, as the frame is then off-screen).
+    int btnW = dpi::Scale(46, dpiValue);
+    int btnH = GetSystemMetricsForDpi(SM_CYCAPTION, dpiValue);
+    if (!IsZoomed(target)) {
+        btnH += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpiValue) +
+                GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpiValue);
+    }
+
+    // Close is always present; minimize + maximize are present (possibly disabled) when the
+    // window has either box. The leftmost caption button is therefore 1 or 3 cells in.
+    LONG style = GetWindowLongW(target, GWL_STYLE);
+    int cellsFromRight = (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) ? 3 : 1;
+
+    RECT r{};
+    r.right = frame.right - (cellsFromRight - 1) * btnW;
+    r.left = r.right - btnW;
+    r.top = frame.top;
+    r.bottom = r.top + btnH;
+    return r;
+}
+
+
 } // namespace
 
-ButtonLocator::ButtonLocator() = default;
+namespace locator_detail {
 
-ButtonLocator::~ButtonLocator() {
-    if (m_walker) reinterpret_cast<IUIAutomationTreeWalker*>(m_walker)->Release();
-    if (m_cacheRequest) reinterpret_cast<IUIAutomationCacheRequest*>(m_cacheRequest)->Release();
-    if (m_uia) reinterpret_cast<IUIAutomation*>(m_uia)->Release();
-}
+// What a lookup is asked about, and what it found.
+struct Query {
+    HWND target = nullptr;
+    RECT frame{};
+    UINT dpi = 0;
+    bool zoomed = false;
+};
+struct Result {
+    Query query;
+    bool responsive = false;
+    bool found = false;
+    RECT minRect{};
+    LONG shift = 0;
+    double tookMs = 0;
+};
 
-bool ButtonLocator::Init() {
-    IUIAutomation* uia = nullptr;
-    HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                                   __uuidof(IUIAutomation), reinterpret_cast<void**>(&uia));
-    if (FAILED(hr) || !uia) return false;
-    m_uia = uia;
+// UI Automation plus hit-testing; one per thread that does lookups.
+struct Finder {
+    IUIAutomation* uia_ = nullptr;
+    IUIAutomationCacheRequest* cacheRequest_ = nullptr;
+    IUIAutomationTreeWalker* walker_ = nullptr;
+    // UI threads that didn't answer recently: thread id -> don't ask before.
+    std::unordered_map<DWORD, ULONGLONG> busyThreadUntil;
 
-    IUIAutomation2* uia2 = nullptr;
-    if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2), reinterpret_cast<void**>(&uia2))) && uia2) {
-        uia2->put_ConnectionTimeout(kUiaConnectionTimeoutMs);
-        uia2->put_TransactionTimeout(kUiaTransactionTimeoutMs);
-        uia2->Release();
+    ~Finder() {
+        if (walker_) walker_->Release();
+        if (cacheRequest_) cacheRequest_->Release();
+        if (uia_) uia_->Release();
     }
 
-    // Fetch everything we look at in the same cross-process round trip as the element itself.
-    IUIAutomationCacheRequest* cr = nullptr;
-    if (SUCCEEDED(uia->CreateCacheRequest(&cr)) && cr) {
-        cr->AddProperty(UIA_BoundingRectanglePropertyId);
-        cr->AddProperty(UIA_ControlTypePropertyId);
-        cr->AddProperty(UIA_NamePropertyId);
-        cr->AddProperty(UIA_AutomationIdPropertyId);
-        m_cacheRequest = cr;
+    bool Init() {
+        HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation),
+                                      reinterpret_cast<void**>(&uia_));
+        if (FAILED(hr) || !uia_) return false;
+
+        IUIAutomation2* uia2 = nullptr;
+        if (SUCCEEDED(uia_->QueryInterface(__uuidof(IUIAutomation2), reinterpret_cast<void**>(&uia2))) && uia2) {
+            uia2->put_ConnectionTimeout(kUiaConnectionTimeoutMs);
+            uia2->put_TransactionTimeout(kUiaTransactionTimeoutMs);
+            uia2->Release();
+        }
+
+        // Fetch everything we look at in the same cross-process round trip as the element itself.
+        if (SUCCEEDED(uia_->CreateCacheRequest(&cacheRequest_)) && cacheRequest_) {
+            cacheRequest_->AddProperty(UIA_BoundingRectanglePropertyId);
+            cacheRequest_->AddProperty(UIA_ControlTypePropertyId);
+            cacheRequest_->AddProperty(UIA_NamePropertyId);
+            cacheRequest_->AddProperty(UIA_AutomationIdPropertyId);
+        }
+        uia_->get_ControlViewWalker(&walker_);
+        return cacheRequest_ && walker_;
     }
 
-    IUIAutomationTreeWalker* walker = nullptr;
-    if (SUCCEEDED(uia->get_ControlViewWalker(&walker)) && walker) m_walker = walker;
-
-    return m_cacheRequest && m_walker;
-}
-
-void ButtonLocator::Forget(HWND target) {
-    m_cache.erase(target);
-}
-
-void ButtonLocator::ForgetAll() {
-    m_cache.clear();
-    m_busyThreadUntil.clear();
-}
-
-bool ButtonLocator::Responsive(HWND target, ULONGLONG now) {
-    DWORD thread = GetWindowThreadProcessId(target, nullptr);
-    auto busy = m_busyThreadUntil.find(thread);
-    if (busy != m_busyThreadUntil.end()) {
-        if (now < busy->second) return false;
-        m_busyThreadUntil.erase(busy);
-    }
-    if (IsHungAppWindow(target)) {
-        m_busyThreadUntil[thread] = now + kBusyBackoffMs;
+    // Whether target's UI thread answers at once. A busy or hung app would otherwise stall the
+    // lookup inside UI Automation or hit-testing until it recovers. A thread that doesn't
+    // answer is not asked again for a while, so one busy app with many windows costs one wait.
+    bool Responsive(HWND target) {
+        ULONGLONG now = GetTickCount64();
+        DWORD thread = GetWindowThreadProcessId(target, nullptr);
+        auto busy = busyThreadUntil.find(thread);
+        if (busy != busyThreadUntil.end()) {
+            if (now < busy->second) return false;
+            busyThreadUntil.erase(busy);
+        }
+        DWORD_PTR result = 0;
+        if (!IsHungAppWindow(target) &&
+            SendMessageTimeoutW(target, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, kResponsiveTimeoutMs, &result)) {
+            return true;
+        }
+        busyThreadUntil[thread] = GetTickCount64() + kBusyBackoffMs;
         return false;
     }
-    DWORD_PTR result = 0;
-    if (SendMessageTimeoutW(target, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, kResponsiveTimeoutMs, &result)) {
-        return true;
-    }
-    m_busyThreadUntil[thread] = GetTickCount64() + kBusyBackoffMs;
-    return false;
-}
 
-bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
+    void Run(Result& r) {
+        const Query& q = r.query;
+        LARGE_INTEGER t0, t1, f;
+        QueryPerformanceCounter(&t0);
+        r.responsive = Responsive(q.target);
+        if (r.responsive) {
+            bool reportsButtons = false;
+            std::vector<RECT> controls;
+            r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, controls);
+            if (r.found && reportsButtons) {
+                RECT cell{2 * r.minRect.left - r.minRect.right, r.minRect.top, r.minRect.left, r.minRect.bottom};
+                r.shift = ShiftOffAppControls(q.target, cell, q.dpi, controls);
+            }
+        }
+        QueryPerformanceCounter(&t1);
+        QueryPerformanceFrequency(&f);
+        r.tookMs = (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart;
+    }
+
+    // controls (optional): bounds of the app's own interactive elements seen in the strip.
+    bool FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin, std::vector<RECT>* controls,
+                            std::wstring* trace = nullptr);
+    // UIA, checked (and if needed corrected) by hit-testing; false if neither finds the buttons.
+    // reportsButtons: the window answers WM_NCHITTEST with caption-button codes, so its
+    // hit-testing can also tell empty title bar (HTCAPTION) from its own controls (HTCLIENT).
+    // controls: the app's own title-bar controls according to UIA (empty when UIA's bounds
+    // for this window can't be trusted).
+    bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
+                    std::vector<RECT>& controls, std::wstring* trace = nullptr);
+};
+
+bool Finder::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
                                        std::vector<RECT>* controls, std::wstring* trace) {
-    auto* uia = reinterpret_cast<IUIAutomation*>(m_uia);
-    auto* cr = reinterpret_cast<IUIAutomationCacheRequest*>(m_cacheRequest);
-    auto* walker = reinterpret_cast<IUIAutomationTreeWalker*>(m_walker);
+    auto* uia = uia_;
+    auto* cr = cacheRequest_;
+    auto* walker = walker_;
     if (!uia || !cr || !walker) return false;
 
     // Only the top-right corner matters: room for close/maximize/minimize plus the cells the
@@ -416,7 +498,7 @@ bool ButtonLocator::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi,
     return true;
 }
 
-bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
+bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
                                std::vector<RECT>& controls, std::wstring* trace) {
     reportsButtons = false;
     controls.clear();
@@ -479,28 +561,158 @@ bool ButtonLocator::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& o
     return false;
 }
 
-RECT ButtonLocator::GeometricMinimize(HWND target, const RECT& frame, UINT dpiValue) {
-    // Standard Windows 10/11 caption buttons are 46 logical px wide, flush with the visible
-    // frame's right edge, and span the caption plus the top frame (only the caption when the
-    // window is maximized, as the frame is then off-screen).
-    int btnW = dpi::Scale(46, dpiValue);
-    int btnH = GetSystemMetricsForDpi(SM_CYCAPTION, dpiValue);
-    if (!IsZoomed(target)) {
-        btnH += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpiValue) +
-                GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpiValue);
+
+// The background lookup thread. Shared with the thread itself, which keeps it alive if the
+// locator abandons it (stuck) or is destroyed while a lookup is running.
+struct Worker {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<Query> queue;
+    bool retired = false;
+    std::atomic<ULONGLONG> busySince{0};
+    std::atomic<HWND> current{nullptr};
+    HWND notifyWnd = nullptr;
+    UINT notifyMsg = 0;
+};
+
+void WorkerMain(std::shared_ptr<Worker> w) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        Finder finder;
+        finder.Init();
+        for (;;) {
+            Query q;
+            {
+                std::unique_lock<std::mutex> lock(w->mutex);
+                w->wake.wait(lock, [&] { return w->retired || !w->queue.empty(); });
+                if (w->retired) break;
+                q = w->queue.front();
+                w->queue.pop_front();
+            }
+            auto* r = new Result;
+            r->query = q;
+            w->current = q.target;
+            w->busySince = GetTickCount64();
+            if (IsWindow(q.target)) finder.Run(*r);
+            w->busySince = 0;
+            w->current = nullptr;
+            // An abandoned worker's late answer is still a valid answer for that window.
+            if (!PostMessageW(w->notifyWnd, w->notifyMsg, 0, reinterpret_cast<LPARAM>(r))) delete r;
+            std::lock_guard<std::mutex> lock(w->mutex);
+            if (w->retired) break;
+        }
+    }
+    CoUninitialize();
+}
+
+} // namespace locator_detail
+
+using namespace locator_detail;
+
+ButtonLocator::ButtonLocator() = default;
+
+ButtonLocator::~ButtonLocator() {
+    if (m_worker) {
+        std::lock_guard<std::mutex> lock(m_worker->mutex);
+        m_worker->retired = true;
+        m_worker->wake.notify_all();
+    }
+}
+
+bool ButtonLocator::Init() {
+    m_finder = std::make_unique<Finder>();
+    return m_finder->Init();
+}
+
+bool ButtonLocator::InitAsync(HWND notifyWnd, UINT msg) {
+    m_notifyWnd = notifyWnd;
+    m_notifyMsg = msg;
+    StartWorker();
+    return true;
+}
+
+void ButtonLocator::StartWorker() {
+    m_worker = std::make_shared<Worker>();
+    m_worker->notifyWnd = m_notifyWnd;
+    m_worker->notifyMsg = m_notifyMsg;
+    std::thread(WorkerMain, m_worker).detach();
+}
+
+void ButtonLocator::CheckWorker() {
+    if (!m_worker) return;
+    ULONGLONG since = m_worker->busySince;
+    ULONGLONG now = GetTickCount64();
+    if (since == 0 || now - since < kStuckMs) return;
+
+    HWND stuck = m_worker->current;
+    WP_TRACE(L"locate %p: lookup stuck for %llu ms, starting a new lookup thread", stuck, now - since);
+    std::deque<Query> queued;
+    {
+        std::lock_guard<std::mutex> lock(m_worker->mutex);
+        m_worker->retired = true;
+        queued.swap(m_worker->queue);
+        m_worker->wake.notify_all();
+    }
+    if (stuck) {
+        m_avoidUntil[stuck] = now + kStuckAvoidMs;
+        m_pending.erase(stuck);
+    }
+    StartWorker();
+    std::lock_guard<std::mutex> lock(m_worker->mutex);
+    for (const Query& q : queued) m_worker->queue.push_back(q);
+    m_worker->wake.notify_all();
+}
+
+void ButtonLocator::Forget(HWND target) {
+    m_cache.erase(target);
+    m_pending.erase(target);
+    m_avoidUntil.erase(target);
+}
+
+void ButtonLocator::ForgetAll() {
+    m_cache.clear();
+    m_pending.clear();
+    if (m_finder) m_finder->busyThreadUntil.clear();
+}
+
+void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zoomed, bool found, bool responsive,
+                          const RECT& foundMin, LONG shift, ULONGLONG now) {
+    LONG frameW = frame.right - frame.left, frameH = frame.bottom - frame.top;
+    auto it = m_cache.find(target);
+    if (!responsive && it != m_cache.end() && !it->second.provisional) {
+        // The app was busy: keep the last known layout and look again soon.
+        it->second.retryAt = now + kBusyBackoffMs;
+        return;
     }
 
-    // Close is always present; minimize + maximize are present (possibly disabled) when the
-    // window has either box. The leftmost caption button is therefore 1 or 3 cells in.
-    LONG style = GetWindowLongW(target, GWL_STYLE);
-    int cellsFromRight = (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) ? 3 : 1;
+    // A new window or a layout change starts the settle re-checks over; otherwise this is
+    // the next settle step (or a plain revalidation once they are done).
+    int settleStep = 0;
+    if (it != m_cache.end() && !it->second.provisional) {
+        const Cached& prev = it->second;
+        bool changed = prev.dpi != dpiValue || prev.zoomed != zoomed || prev.frameW != frameW || prev.frameH != frameH;
+        settleStep = changed ? 0 : std::min(prev.settleStep + 1, kSettleSteps);
+    }
 
-    RECT r{};
-    r.right = frame.right - (cellsFromRight - 1) * btnW;
-    r.left = r.right - btnW;
-    r.top = frame.top;
-    r.bottom = r.top + btnH;
-    return r;
+    RECT minRect = found ? foundMin : GeometricMinimize(target, frame, dpiValue);
+    // The pin is a real button cell: same size as minimize, immediately to its left with
+    // no gap, exactly like the native caption buttons sit against each other.
+    LONG cellW = minRect.right - minRect.left;
+    Cached c;
+    c.fromRightR = frame.right - minRect.left + shift;
+    c.fromRightL = c.fromRightR + cellW;
+    c.fromTopT = minRect.top - frame.top;
+    c.fromTopB = minRect.bottom - frame.top;
+    c.frameW = frameW;
+    c.frameH = frameH;
+    c.dpi = dpiValue;
+    c.zoomed = zoomed;
+    c.fromUia = found;
+    c.queriedAt = now;
+    c.settleStep = settleStep;
+    // A window seen while its app was busy got an estimate: look again once it answers.
+    if (!responsive) c.retryAt = now + kBusyBackoffMs;
+    m_cache.insert_or_assign(target, c);
 }
 
 PinPosition ButtonLocator::Locate(HWND target) {
@@ -522,68 +734,43 @@ PinPosition ButtonLocator::Locate(HWND target) {
         bool layoutChanged = c.dpi != dpiValue || c.zoomed != zoomed;
         bool resized = c.frameW != frameW || c.frameH != frameH;
         bool settling = c.settleStep < kSettleSteps && age >= kSettleMs[c.settleStep];
-        query = layoutChanged || (resized && age >= kResizeRequeryMs) || settling ||
-                age >= (c.fromUia ? kRevalidateMs : kRetryFallbackMs);
+        query = c.provisional || layoutChanged || (resized && age >= kResizeRequeryMs) || settling ||
+                age >= (c.fromUia ? RevalidateMs(target) : kRetryFallbackMs);
+        if (now < c.retryAt) query = false;
     }
-    if (query && it != m_cache.end() && now < it->second.retryAt) query = false;
-    // Never block on a busy or hung app: UIA and hit-testing would wait for it. Keep the last
-    // known layout, or estimate one for a window seen for the first time, and look again soon.
-    bool responsive = true;
-    if (query) {
-        responsive = Responsive(target, now);
-        if (!responsive && it != m_cache.end()) {
-            it->second.retryAt = now + kBusyBackoffMs;
-            query = false;
-            WP_TRACE(L"locate %p: app busy, keeping last layout", target);
-        }
+    auto avoid = m_avoidUntil.find(target);
+    if (avoid != m_avoidUntil.end()) {
+        if (now < avoid->second) query = false;
+        else m_avoidUntil.erase(avoid);
     }
 
-    if (query) {
-        // A new window or a layout change starts the settle re-checks over; otherwise this is
-        // the next settle step (or a plain revalidation once they are done).
-        int settleStep = 0;
-        if (it != m_cache.end()) {
-            const Cached& prev = it->second;
-            bool changed = prev.dpi != dpiValue || prev.zoomed != zoomed || prev.frameW != frameW ||
-                           prev.frameH != frameH;
-            settleStep = changed ? 0 : std::min(prev.settleStep + 1, kSettleSteps);
+    if (query && m_worker) {
+        // Ask the background thread (once at a time per window); until it answers, use the last
+        // known layout, or for a window seen for the first time, an estimate.
+        if (!m_pending.count(target)) {
+            m_pending[target] = now;
+            std::lock_guard<std::mutex> lock(m_worker->mutex);
+            m_worker->queue.push_back(Query{target, frame, dpiValue, zoomed});
+            m_worker->wake.notify_one();
         }
-
-        RECT minRect{};
-        bool reportsButtons = false;
-        std::vector<RECT> controls;
-        bool found = responsive && FindButton(target, frame, dpiValue, minRect, reportsButtons, controls);
-        if (!found) minRect = GeometricMinimize(target, frame, dpiValue);
-        bool fromUia = found;
-        LONG shift = 0;
-        if (reportsButtons) {
-            RECT cell{2 * minRect.left - minRect.right, minRect.top, minRect.left, minRect.bottom};
-            shift = ShiftOffAppControls(target, cell, dpiValue, controls);
+        if (it == m_cache.end()) {
+            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, now);
+            it = m_cache.find(target);
+            it->second.provisional = true;
+        } else if (it->second.dpi != dpiValue || it->second.zoomed != zoomed) {
+            // The cached offsets were measured for another DPI or state: estimate meanwhile.
+            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, now);
+            it = m_cache.find(target);
+            it->second.provisional = true;
         }
-
-        // The pin is a real button cell: same size as minimize, immediately to its left with
-        // no gap, exactly like the native caption buttons sit against each other.
-        LONG cellW = minRect.right - minRect.left;
-        Cached c;
-        c.fromRightR = frame.right - minRect.left + shift;
-        c.fromRightL = c.fromRightR + cellW;
-        c.fromTopT = minRect.top - frame.top;
-        c.fromTopB = minRect.bottom - frame.top;
-        c.frameW = frameW;
-        c.frameH = frameH;
-        c.dpi = dpiValue;
-        c.zoomed = zoomed;
-        c.fromUia = fromUia;
-        c.queriedAt = now;
-        c.settleStep = settleStep;
-        // A window seen while its app was busy got an estimate: look again once it answers.
-        if (!responsive) c.retryAt = now + kBusyBackoffMs;
-        it = m_cache.insert_or_assign(target, c).first;
-        WP_TRACE(L"locate %p: %s frame [%ld,%ld %ldx%ld] dpi %u zoomed %d min [%ld,%ld %ldx%ld] shift %ld settle %d took %llu ms",
-                 target, found ? L"found" : (responsive ? L"estimated" : L"estimated (app busy)"), frame.left, frame.top,
-                 frameW, frameH, dpiValue, zoomed ? 1 : 0, minRect.left, minRect.top, minRect.right - minRect.left,
-                 minRect.bottom - minRect.top, shift, settleStep, GetTickCount64() - now);
+    } else if (query && m_finder) {
+        Result r;
+        r.query = Query{target, frame, dpiValue, zoomed};
+        m_finder->Run(r);
+        Store(target, frame, dpiValue, zoomed, r.found, r.responsive, r.minRect, r.shift, now);
+        it = m_cache.find(target);
     }
+    if (it == m_cache.end()) return pos;
 
     const Cached& c = it->second;
     pos.rect.left = frame.right - c.fromRightL;
@@ -594,6 +781,32 @@ PinPosition ButtonLocator::Locate(HWND target) {
     return pos;
 }
 
+HWND ButtonLocator::OnResult(LPARAM lParam) {
+    std::unique_ptr<Result> r(reinterpret_cast<Result*>(lParam));
+    if (!r) return nullptr;
+    const Query& q = r->query;
+    auto pending = m_pending.find(q.target);
+    if (pending == m_pending.end()) return nullptr; // forgotten meanwhile (closed, display change)
+    m_pending.erase(pending);
+    if (!IsWindow(q.target)) return nullptr;
+
+    WP_TRACE(L"locate %p: %s frame [%ld,%ld %ldx%ld] dpi %u zoomed %d min [%ld,%ld %ldx%ld] shift %ld took %.1f ms",
+             q.target, r->found ? L"found" : (r->responsive ? L"not found, estimated" : L"app busy"), q.frame.left,
+             q.frame.top, q.frame.right - q.frame.left, q.frame.bottom - q.frame.top, q.dpi, q.zoomed ? 1 : 0,
+             r->minRect.left, r->minRect.top, r->minRect.right - r->minRect.left, r->minRect.bottom - r->minRect.top,
+             r->shift, r->tookMs);
+
+    // The answer describes the window as it was when asked. If it has been resized, moved to
+    // another DPI or maximized since, store it anyway (closer than an estimate) but look again.
+    Store(q.target, q.frame, q.dpi, q.zoomed, r->found, r->responsive, r->minRect, r->shift, GetTickCount64());
+    RECT now = VisibleFrame(q.target);
+    bool stale = (now.right - now.left) != (q.frame.right - q.frame.left) ||
+                 (now.bottom - now.top) != (q.frame.bottom - q.frame.top) ||
+                 dpi::GetDpiForWindowSafe(q.target) != q.dpi || (IsZoomed(q.target) != FALSE) != q.zoomed;
+    if (stale) m_cache[q.target].queriedAt = 0;
+    return q.target;
+}
+
 std::wstring ButtonLocator::Describe(HWND target) {
     RECT frame = VisibleFrame(target);
     UINT dpiValue = dpi::GetDpiForWindowSafe(target);
@@ -602,10 +815,14 @@ std::wstring ButtonLocator::Describe(HWND target) {
     swprintf_s(head, L"frame [%ld,%ld %ldx%ld] dpi %u zoomed %d\n", frame.left, frame.top,
                frame.right - frame.left, frame.bottom - frame.top, dpiValue, IsZoomed(target) ? 1 : 0);
     out += head;
+    if (!m_finder) {
+        out += L"describe needs ButtonLocator::Init\n";
+        return out;
+    }
     RECT minRect{};
     bool reportsButtons = false;
     std::vector<RECT> controls;
-    bool ok = FindButton(target, frame, dpiValue, minRect, reportsButtons, controls, &out);
+    bool ok = m_finder->FindButton(target, frame, dpiValue, minRect, reportsButtons, controls, &out);
     if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
     swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
