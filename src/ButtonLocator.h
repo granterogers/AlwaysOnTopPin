@@ -83,4 +83,5 @@ private:
     std::unordered_map<HWND, Cached> m_cache;
     std::unordered_map<HWND, ULONGLONG> m_pending;    // lookups queued or running: when asked
     std::unordered_map<HWND, ULONGLONG> m_avoidUntil; // windows a lookup got stuck on
+    std::unordered_map<HWND, int> m_stuckCount;       // how often, for the back-off
 };

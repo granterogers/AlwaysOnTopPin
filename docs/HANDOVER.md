@@ -83,7 +83,8 @@ thread (own COM apartment and UIA client, UIA timeouts 500/1000 ms) and posts re
 `WM_WINPIN_LOCATED`; until the first result a new window shows a pin at the geometric estimate.
 Before a lookup the worker pings the window (`WM_NULL`, 50 ms, `SMTO_ABORTIFHUNG`); a busy app
 keeps its last layout and is retried in 1 s. If the worker is stuck on one window for 2.5 s it is
-abandoned, a fresh worker takes the queue and that window is skipped for 30 s. Revalidations
+abandoned, a fresh worker takes the queue and that window is skipped for 3 s (doubling each time
+it sticks again, up to 30 s). Revalidations
 are spread (10 s + per-window jitter up to 5 s). A lookup that finds nothing where an earlier one
 found the buttons for the same size/DPI/state keeps the earlier answer and retries (500 ms, 3 times)
 before using the estimate; one that finds nothing while the window moved is simply re-run. Title-bar colour (for ink) is read for all pins

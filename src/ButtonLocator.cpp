@@ -44,8 +44,11 @@ constexpr ULONGLONG kMissRetryMs = 500;
 constexpr int kMaxMisses = 3;
 // A background lookup still running after this long is abandoned (it may never return: a
 // UI Automation call into an app that is going away has been seen to block for a minute), and
-// that window is not looked up again for kStuckAvoidMs.
+// that window is not looked up again for a while (below).
 constexpr ULONGLONG kStuckMs = 2500;
+// First skip after a stuck lookup; doubled each time the same window gets stuck again, up to
+// kStuckAvoidMs (an app still starting up, like a first Explorer window, usually answers soon).
+constexpr ULONGLONG kStuckAvoidFirstMs = 3000;
 constexpr ULONGLONG kStuckAvoidMs = 30000;
 // UI Automation's own limits for one cross-process call (defaults: 2 s to connect, 20 s per
 // call), so an app that stops answering mid-walk costs at most about this long.
@@ -695,7 +698,9 @@ void ButtonLocator::CheckWorker() {
         m_worker->wake.notify_all();
     }
     if (stuck) {
-        m_avoidUntil[stuck] = now + kStuckAvoidMs;
+        int times = ++m_stuckCount[stuck];
+        ULONGLONG avoid = kStuckAvoidFirstMs << std::min(times - 1, 4);
+        m_avoidUntil[stuck] = now + std::min(avoid, kStuckAvoidMs);
         m_pending.erase(stuck);
     }
     StartWorker();
@@ -708,6 +713,7 @@ void ButtonLocator::Forget(HWND target) {
     m_cache.erase(target);
     m_pending.erase(target);
     m_avoidUntil.erase(target);
+    m_stuckCount.erase(target);
 }
 
 void ButtonLocator::ForgetAll() {
