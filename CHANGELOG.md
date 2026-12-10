@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.2.1
+
+- **Right-clicking a pin does nothing again.** The pin menu and the **Always Pin** feature
+  from v2.2.0 are gone, along with the tray menu's **Always on Top Apps**. The saved list
+  (`AlwaysOnTopApps` under `HKCU\Software\WinPin`) is deleted when WinPin starts, and no
+  window is pinned automatically any more. Ctrl+Win+T stays.
+
 ## v2.2.0
 
 - **Keyboard shortcut:** <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>T</kbd> pins or unpins the active

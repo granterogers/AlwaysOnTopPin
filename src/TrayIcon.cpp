@@ -17,8 +17,6 @@ enum MenuId {
     kMenuCheckForUpdates,
     kMenuAbout,
     kMenuExit,
-    kMenuAlwaysOnTopFirst = 2001, // one per app in the "Always on Top Apps" submenu
-    kMenuAlwaysOnTopLast = 2999,
 };
 }
 
@@ -94,19 +92,6 @@ void TrayIcon::ShowContextMenu(const MenuState& state) {
     AppendMenuW(menu, MF_STRING | (state.hotkeyEnabled ? MF_CHECKED : 0), kMenuToggleHotkey,
                 state.hotkeyEnabled && !state.hotkeyAvailable ? L"Keyboard Shortcut (Ctrl+Win+T: unavailable)"
                                                               : L"Keyboard Shortcut (Ctrl+Win+T)");
-
-    HMENU apps = CreatePopupMenu();
-    if (state.alwaysOnTopApps.empty()) {
-        AppendMenuW(apps, MF_STRING | MF_GRAYED, 0, L"None yet: right-click a pin to add its app");
-    } else {
-        AppendMenuW(apps, MF_STRING | MF_GRAYED, 0, L"Click an app to remove it:");
-        UINT id = kMenuAlwaysOnTopFirst;
-        for (const std::wstring& app : state.alwaysOnTopApps) {
-            if (id > kMenuAlwaysOnTopLast) break;
-            AppendMenuW(apps, MF_STRING | MF_CHECKED, id++, app.c_str());
-        }
-    }
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(apps), L"Always on Top Apps");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuEditExclusions, L"Edit Exclusion List...");
     AppendMenuW(menu, MF_STRING, kMenuReloadExclusions, L"Reload Exclusions");
@@ -119,15 +104,8 @@ void TrayIcon::ShowContextMenu(const MenuState& state) {
     SetForegroundWindow(m_owner);
     int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, m_owner, nullptr);
     PostMessageW(m_owner, WM_NULL, 0, 0);
-    DestroyMenu(menu); // and its submenu
+    DestroyMenu(menu);
 
-    if (cmd >= kMenuAlwaysOnTopFirst && cmd <= kMenuAlwaysOnTopLast) {
-        size_t index = static_cast<size_t>(cmd - kMenuAlwaysOnTopFirst);
-        if (index < state.alwaysOnTopApps.size() && OnRemoveAlwaysOnTopApp) {
-            OnRemoveAlwaysOnTopApp(state.alwaysOnTopApps[index]);
-        }
-        return;
-    }
     if (!cmd || !OnCommand) return;
     switch (cmd) {
         case kMenuToggleEnabled: OnCommand(TrayCommand::ToggleEnabled); break;

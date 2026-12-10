@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.0**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.1**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -23,9 +23,9 @@ src/PinOverlay.*       per-window layered pin cell: paint, hover, hit-testing, c
 src/BorderOverlay.*    click-through blue ring on the visible DWM frame when pinned
 src/PinGlyph.*         icon-font pin glyph (shared with tray icon)
 src/TopmostToggle.*    SetWindowPos TOPMOST/NOTOPMOST + elevation (UIPI) failure detection
-src/TrayIcon.*         Shell_NotifyIcon + context menu (incl. shortcut switch, "Always on Top Apps" submenu)
+src/TrayIcon.*         Shell_NotifyIcon + context menu (incl. the shortcut switch)
 src/Config.*           winpin.exclude.txt (only if the user opens it), run-at-startup registry value,
-                       HKCU\Software\WinPin: Hotkey (DWORD), AlwaysOnTopApps (REG_MULTI_SZ, lower-case exe names)
+                       HKCU\Software\WinPin: Hotkey (DWORD); deletes v2.2.0's AlwaysOnTopApps value
 src/Hotkey.*           Ctrl+Win+T: RegisterHotKey, else a WH_KEYBOARD_LL hook on its own thread
 src/Updater.*          self-update: GitHub latest-release check (1 min after start, then 15 min),
                        download + SHA-256 verify, in-place swap, restart; logs only to WINPIN_TRACE
@@ -39,7 +39,7 @@ scripts/build.bat      one-command local build (vswhere -> vcvars -> CMake/NMake
 scripts/install.ps1    one-line installer (published as a release asset): irm .../install.ps1 | iex
 .github/workflows      build.yml: build on main/PRs. release.yml: publish vX from main when new.
                        ui-matrix.yml / update-test.yml: UI matrix and updater test on work branches
-                       features.yml: shortcut + pin menu + always-pin test. arm64.yml: native ARM64
+                       features.yml: shortcut + right-click test. arm64.yml: native ARM64
                        build, install and tests on the windows-11-arm runner
 tests/ui               run-matrix.ps1 (+ Harness.cs, TestWindow.ps1): cross-app UI test, screenshots, report
 tests/update           run-update-test.ps1: end-to-end updater + install test (throwaway VM only)
@@ -47,7 +47,7 @@ tests/stress           run-stress.ps1 (+ Stress.cs, WindowFarm.ps1, Sampler.ps1)
 tests/probe            WinPinProbe.exe (-DWINPIN_BUILD_PROBE=ON): prints what ButtonLocator sees for an HWND
 tests/apps             run-app.ps1: WinPin next to 17 real apps installed with winget (Teams, ChatGPT, Slack,
                        Discord, Obsidian, ...), verdict.json per app, workflow apps.yml
-tests/features         run-features.ps1: Ctrl+Win+T, pin right-click menu, always-pin rule (builds pinme.exe)
+tests/features         run-features.ps1: Ctrl+Win+T, right-click on a pin does nothing (builds pinme.exe)
 tests/demo             record-demo.ps1 (+ Recorder.cs, article/notes.html): records the README demo on a VM,
                        workflow demo.yml; make-gif.py draws the cursor in and encodes the GIF (Pillow + ffmpeg)
 docs/images            README images: banner, demo GIFs, title-bar states, social preview card
@@ -211,14 +211,9 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
     tagged in `dwExtraInfo`) so the Win release doesn't open Start. The hook posts `WM_HOTKEY`,
     which, unlike a real hotkey, gives WinPin no foreground rights; the target is the foreground
     window already, so the topmost change works anyway.
-25. **The pin's right-click menu** is shown from the main window's message loop
-    (`WM_WINPIN_PINMENU`), not from inside the pin's WndProc: the pin can be destroyed while its
-    menu is open. The hidden main window takes the foreground for the menu (required for it to
-    close on an outside click) and the previous foreground window gets it back afterwards.
-26. **Always-pin rule** pins a window once, when it is first tracked (or when its app is
-    activated, if the first try didn't take because another app had the foreground). It never
-    re-pins a window the user unpinned.
-27. **ARM64:** `app.manifest` must not name `amd64` (now `*`), or the ARM64 exe fails with a
+25. **Right-click on a pin does nothing** (owner's requirement since v2.2.1): `PinOverlay`
+    swallows the right-button messages. v2.2.0's pin menu and "Always Pin" rule were removed.
+26. **ARM64:** `app.manifest` must not name `amd64` (now `*`), or the ARM64 exe fails with a
     side-by-side error. The updater picks its asset at compile time (`_M_ARM64` ->
     `WinPin-arm64.exe`); install.ps1 reads the native architecture from the registry because
     PowerShell itself may be running emulated.
@@ -294,8 +289,9 @@ both images; see the CHANGELOG for what v2.0 failed.
 1. Code-sign the exe (SmartScreen) and verify the signature in the updater as well as the SHA-256.
 2. Run `tests/ui/run-matrix.ps1` in Windows Sandbox on a Windows 11 client for the apps the Server
    images lack (modern Notepad, Teams, Office, Settings) and at 150 %/mixed DPI.
-3. Done in v2.2: Ctrl+Win+T and per-app "Always Pin". Possible follow-ups: a configurable
-   shortcut; rules by window title as well as exe.
+3. Done in v2.2: Ctrl+Win+T (a configurable shortcut is a possible follow-up). v2.2.0 also had
+   a pin right-click menu with a per-app "Always Pin" rule; the owner had it removed in
+   v2.2.1: **right-clicking a pin must do nothing.** Don't bring it back without asking.
 4. A setting to turn automatic updates off (and a beta channel), if ever wanted.
 5. Placement when an app's own title-bar buttons leave no empty cell within 5 cells of minimize
    (the pin then covers the nearest one), and for apps whose hit-testing doesn't distinguish

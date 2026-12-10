@@ -53,8 +53,7 @@ void ShowAbout(HWND owner) {
                 L"WinPin v" WINPIN_VERSION_WSTR L"\n\n"
                 L"Adds a pin button next to every window's minimize button. Click it to keep "
                 L"that window always on top; click again to release it.\n\n"
-                L"Ctrl+Win+T pins or unpins the active window. Right-click a pin to have every "
-                L"window of that app pinned when it opens.\n\n"
+                L"Ctrl+Win+T pins or unpins the active window.\n\n"
                 L"WinPin updates itself from GitHub Releases: it checks every 15 minutes and "
                 L"installs new versions silently (use \"Check for Updates\" to check now).\n\n"
                 L"Known limitations:\n"
@@ -153,10 +152,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (g_tracker) g_tracker->OnLocated(lParam);
             return 0;
 
-        case WM_WINPIN_PINMENU:
-            if (g_tracker) g_tracker->ShowPinMenu(reinterpret_cast<HWND>(wParam));
-            return 0;
-
         case WM_HOTKEY:
             if (wParam == kHotkeyId && g_tracker) g_tracker->ToggleForeground();
             return 0;
@@ -246,10 +241,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
         state.startupEnabled = g_config.IsStartupEnabled();
         state.hotkeyEnabled = g_config.IsHotkeyEnabled();
         state.hotkeyAvailable = g_hotkeyAvailable;
-        state.alwaysOnTopApps = g_config.AlwaysOnTopApps();
         g_tray->ShowContextMenu(state);
     };
-    g_tray->OnRemoveAlwaysOnTopApp = [](const std::wstring& app) { g_config.SetAlwaysOnTopApp(app, false); };
     g_tray->OnCommand = [hiddenWnd](TrayCommand cmd) { HandleTrayCommand(hiddenWnd, cmd); };
 
     g_tracker->OnElevationFailure = []() {

@@ -3,7 +3,6 @@
 #include <shellapi.h>
 #include <functional>
 #include <string>
-#include <vector>
 
 #define WM_WINPIN_TRAYICON (WM_APP + 1)
 
@@ -36,15 +35,12 @@ public:
         bool startupEnabled = false;
         bool hotkeyEnabled = true;
         bool hotkeyAvailable = true; // false: Ctrl+Win+T could not be set up
-        std::vector<std::wstring> alwaysOnTopApps;
     };
     void ShowContextMenu(const MenuState& state);
     void NotifyBalloon(const std::wstring& title, const std::wstring& message);
 
     std::function<void()> OnRequestMenu;
     std::function<void(TrayCommand)> OnCommand;
-    // An app was picked from the "Always on Top Apps" submenu: take it off the list.
-    std::function<void(const std::wstring&)> OnRemoveAlwaysOnTopApp;
 
 private:
     HICON CreateAppIcon(bool enabled);

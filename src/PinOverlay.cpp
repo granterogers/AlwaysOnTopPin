@@ -59,9 +59,8 @@ void PinOverlay::RegisterWindowClass(HINSTANCE hInstance) {
     RegisterClassExW(&wc);
 }
 
-PinOverlay::PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND)> onClick,
-                       std::function<void(HWND)> onRightClick)
-    : m_target(target), m_onClick(std::move(onClick)), m_onRightClick(std::move(onRightClick)) {
+PinOverlay::PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND)> onClick)
+    : m_target(target), m_onClick(std::move(onClick)) {
     // Not WS_EX_TOPMOST: the tracker stacks the overlay directly above its own target window.
     m_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -298,11 +297,9 @@ LRESULT CALLBACK PinOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
             return 0;
         case WM_RBUTTONDOWN:
-            return 0;
         case WM_RBUTTONUP:
-            // The pin's own menu (pin/unpin, always pin this app).
-            if (self && self->m_onRightClick) self->m_onRightClick(self->m_target);
-            return 0;
+        case WM_RBUTTONDBLCLK:
+            return 0; // right-clicking a pin does nothing
         case WM_CAPTURECHANGED:
             WP_TRACE(L"overlay %p CAPTURECHANGED to %p", hwnd, reinterpret_cast<HWND>(lParam));
             if (self) self->SetPressed(false);
