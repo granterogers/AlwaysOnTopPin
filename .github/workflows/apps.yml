@@ -14,8 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
-        app: [teams, chatgpt]
+        # winget (needed for the Store apps) is only on the windows-2025 image.
+        include:
+          - { os: windows-2025, app: teams }
+          - { os: windows-2022, app: teams }
+          - { os: windows-2025, app: chatgpt }
+          - { os: windows-2025, app: chatgpt-classic }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -48,14 +52,15 @@ jobs:
           }
           Get-AppxPackage -Name MSTeams | Format-List Name, Version, PackageFullName
 
-      - name: Install ChatGPT desktop
-        if: matrix.app == 'chatgpt'
+      - name: Install ChatGPT (Microsoft Store)
+        if: startsWith(matrix.app, 'chatgpt')
         shell: powershell
         continue-on-error: true
         run: |
-          winget --version
-          winget install --id 9NT1R1C2HH7J --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-          Get-AppxPackage -Name '*ChatGPT*' | Format-List Name, Version, PackageFullName
+          # 9PLM9XGG6VKS: the current ChatGPT app; 9NT1R1C2HH7J: ChatGPT Classic.
+          $id = if ('${{ matrix.app }}' -eq 'chatgpt') { '9PLM9XGG6VKS' } else { '9NT1R1C2HH7J' }
+          winget install --id $id --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage | Where-Object Name -match 'ChatGPT|OpenAI' | Format-List Name, Version, PackageFullName, InstallLocation
 
       - name: Run repro
         shell: powershell

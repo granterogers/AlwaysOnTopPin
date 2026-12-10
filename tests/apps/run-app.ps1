@@ -8,7 +8,7 @@
 # locator sees (probe), the UIA elements in the top-right corner, WM_NCHITTEST along the
 # caption row, title-bar info and zoomed screenshots, plus WinPin's trace.
 param(
-    [Parameter(Mandatory)] [ValidateSet('teams', 'chatgpt')] [string]$App,
+    [Parameter(Mandatory)] [ValidateSet('teams', 'chatgpt', 'chatgpt-classic')] [string]$App,
     [Parameter(Mandatory)] [string]$Exe,
     [Parameter(Mandatory)] [string]$Out,
     [int]$ScaleStep = 1,
@@ -81,12 +81,14 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Log "Screen $($screen.Width)x$($screen.Height), DPI $([H]::PrimaryDpi()); OS $((Get-CimInstance Win32_OperatingSystem).Version)"
 Log "Minimized $([H]::ClearDesktop()) windows"
 
+Log "Installed packages: $((Get-AppxPackage | Where-Object { $_.Name -match 'Teams|ChatGPT|OpenAI' } | ForEach-Object { $_.PackageFullName }) -join ', ')"
 switch ($App) {
-    'teams' { $procRegex = '^(ms-teams|msteams)$'; $pkgName = 'MSTeams' }
-    'chatgpt' { $procRegex = '^ChatGPT$'; $pkgName = '*ChatGPT*' }
+    'teams' { $pkg = Get-AppxPackage -Name MSTeams }
+    'chatgpt' { $pkg = Get-AppxPackage | Where-Object { $_.Name -match 'ChatGPT|OpenAI' -and $_.Name -notmatch 'Desktop$' } }
+    'chatgpt-classic' { $pkg = Get-AppxPackage -Name 'OpenAI.ChatGPT-Desktop' }
 }
-$pkg = Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue | Select-Object -First 1
-Log "Package: $($pkg.PackageFullName)"
+$pkg = $pkg | Select-Object -First 1
+Log "Package: $($pkg.PackageFullName) at $($pkg.InstallLocation)"
 $startApp = Get-StartApps | Where-Object { $_.AppID -like "$($pkg.PackageFamilyName)!*" } | Select-Object -First 1
 Log "Start app: $($startApp.Name) $($startApp.AppID)"
 if (-not $startApp) { Log 'App is not installed'; exit 1 }
@@ -99,10 +101,11 @@ Log "WinPin pid $($winpin.Id)"
 
 Start-Process explorer.exe "shell:AppsFolder\$($startApp.AppID)"
 
+# The app's windows: those of processes running from the package's folder.
 function AppWindows() {
     [H]::TopLevel($true) | Where-Object {
-        $name = (Get-Process -Id ([H]::PidOf($_)) -ErrorAction SilentlyContinue).ProcessName
-        $name -match $procRegex
+        $path = (Get-Process -Id ([H]::PidOf($_)) -ErrorAction SilentlyContinue).Path
+        $path -and $path.StartsWith($pkg.InstallLocation, [StringComparison]::OrdinalIgnoreCase)
     }
 }
 
@@ -132,6 +135,7 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 while ($sw.ElapsedMilliseconds -lt 120000 -and @(AppWindows | Where-Object { [H]::TitleOf($_) -ne '' }).Count -eq 0) { Start-Sleep 2 }
 Log "App windows after $([int]($sw.ElapsedMilliseconds / 1000)) s: $(@(AppWindows).Count)"
 Log "All visible windows:`n$([H]::ListTopLevel())"
+foreach ($w in [H]::TopLevel($true)) { $pp = Get-Process -Id ([H]::PidOf($w)) -ErrorAction SilentlyContinue; Log ("  {0} '{1}' {2} {3}" -f [H]::ClassOf($w), [H]::TitleOf($w), $pp.ProcessName, $pp.Path) }
 Start-Sleep 20
 Capture 'initial'
 
