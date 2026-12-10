@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.1.1 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.1.2 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -41,7 +41,10 @@ tests/ui               run-matrix.ps1 (+ Harness.cs, TestWindow.ps1): cross-app 
 tests/update           run-update-test.ps1: end-to-end updater + install test (throwaway VM only)
 tests/stress           run-stress.ps1 (+ Stress.cs, WindowFarm.ps1, Sampler.ps1): stress test, workflow stress.yml
 tests/probe            WinPinProbe.exe (-DWINPIN_BUILD_PROBE=ON): prints what ButtonLocator sees for an HWND
-docs/images            README screenshots
+tests/apps             run-app.ps1: WinPin next to new Teams / ChatGPT / ChatGPT Classic (Store apps), workflow apps.yml
+tests/demo             record-demo.ps1 (+ Recorder.cs, article/notes.html): records the README demo on a VM,
+                       workflow demo.yml; make-gif.py draws the cursor in and encodes the GIF (Pillow + ffmpeg)
+docs/images            README images: banner, demo GIFs, title-bar states, social preview card
 ```
 
 ## 3. Building
@@ -54,7 +57,9 @@ Verify static linking after any CMake change: `dumpbin /dependents WinPin.exe` m
 ## 4. Behaviour in one paragraph
 
 Win event hooks (create/destroy/show/hide/minimize/location/foreground) plus a 500 ms resync
-timer keep a map of tracked windows. A window is eligible if visible, `WS_CAPTION`, not cloaked,
+timer keep a map of tracked windows. A window is eligible if visible, `WS_CAPTION` (or maximized,
+resizable and with minimize/maximize boxes: Chromium apps with their own title bar drop
+`WS_CAPTION` when maximized), not cloaked,
 non-empty, not a shell/tray/overlay class and not on the exclusion list; windows of the same
 process whose bounds match an already-tracked window (within 2 px) are treated as duplicates,
 unless both are maximized. On every reposition the window must still be decoratable (caption,
@@ -62,7 +67,11 @@ not minimized/cloaked, not covering its monitor un-maximized = full-screen), els
 The pin cell sits immediately left of minimize (or of close, for close-only windows), found by
 `ButtonLocator`: a pruned UIA walk of the top-right corner, minimize picked by name hint or by
 layout (rightmost run of equal cells), then checked with `WM_NCHITTEST` and corrected from the
-window's own hit-testing if it disagrees; geometric estimate as last resort. The result is cached
+window's own hit-testing if it disagrees. Without a UIA answer: the window's hit-testing (its
+minimize replaced by `WM_GETTITLEBARINFOEX`'s when that is clearly wider: classic metrics), then
+a child window flush with the frame's top-right corner sized like three caption buttons (new
+Teams hosts its buttons in one; the pin then slides off UIA's controls only, since Teams answers
+`HTCLIENT` everywhere); geometric estimate as last resort. The result is cached
 relative to the frame's top-right and re-queried on size/DPI/maximize change (throttled to
 300 ms while resizing), again 1 s and 3 s after the window appears or changes layout (custom
 title bars finish laying out late), then every 10 s (2 s while on the geometric fallback), never
@@ -170,6 +179,20 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
     app blocked v2.0 for up to 60 s (a closing console window). Use the worker; probe with `WM_NULL` first.
 22. **Diagnosing:** set `WINPIN_TRACE=C:\path\trace.log` before starting WinPin to log pin clicks,
     topmost results, foreground changes, lookups (with timings), hides and slow timer ticks.
+23. **Web-content title bars (measured with `tests/apps`, Dec 2026):**
+    - *New Teams* (`TeamsWebView`): the caption buttons live in a `Chrome_WidgetWin_0` child,
+      flush top-right, 3 x 50 x 48 logical px. UIA's TitleBar buttons have empty bounds;
+      `WM_NCHITTEST` is `HTCLIENT` everywhere; `DWMWA_CAPTION_BUTTON_BOUNDS` describes hidden
+      37 px DWM buttons. The profile avatar sits right next to minimize, and UIA reports it.
+      The UIA walk of Teams can block for up to a minute while it loads, so the stuck-lookup
+      back-off matters here.
+    - *ChatGPT* (current app, package `OpenAI.Codex`, Chromium): reports its buttons through
+      hit-testing, but removes `WS_CAPTION` while maximized.
+    - *ChatGPT Classic* (`OpenAI.ChatGPT-Desktop`): no UIA caption buttons; hit-testing gives
+      classic-metric buttons (43 px at 125 %), `WM_GETTITLEBARINFOEX` the drawn ones (60 px).
+    - The Store apps install on the windows-2025 image with
+      `winget install --id <StoreId> --source msstore` (9PLM9XGG6VKS = ChatGPT,
+      9NT1R1C2HH7J = ChatGPT Classic); windows-2022 has no winget.
 
 ## 6. How it was verified (and what wasn't)
 

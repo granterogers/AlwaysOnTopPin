@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.1.2
+
+- **Microsoft Teams (new Teams):** the pin now sits beside Teams' own minimize button, at the
+  same height, and left of the profile picture. It used to be drawn too high and on top of the
+  avatar, because Teams hosts its window buttons in a child window that reports itself neither
+  through UI Automation nor through hit-testing.
+- **ChatGPT:** maximized ChatGPT windows now get a pin. The app drops the standard caption
+  style while maximized, and WinPin used to skip such windows.
+- **ChatGPT Classic:** the pin no longer covers the minimize button. The app reports its
+  buttons with the narrower classic metrics; WinPin now uses the buttons Windows actually draws.
+- New README with a recorded demo, light and dark artwork, FAQ and uninstall steps.
+
 ## v2.1.1
 
 - **WinPin is just `WinPin.exe`.** Nothing else is written next to it any more:
