@@ -8,6 +8,7 @@
 #include "PinOverlay.h"
 #include "BorderOverlay.h"
 #include "Updater.h"
+#include "Hotkey.h"
 #include "version.h"
 #include "Trace.h"
 
@@ -25,7 +26,7 @@ constexpr UINT kDisplayLateMs = 2500;
 // One WinPin per user session; an updated instance waits here for the old one to exit.
 constexpr wchar_t kSingleInstanceMutex[] = L"Local\\WinPin.SingleInstance.6f1c2d9e";
 constexpr DWORD kUpdateHandoverWaitMs = 30000;
-// Ctrl+Win+T pins or unpins the active window.
+// Ctrl+Win+T pins or unpins the active window (see GlobalHotkey).
 constexpr int kHotkeyId = 1;
 
 Config g_config;
@@ -33,20 +34,16 @@ std::unique_ptr<WindowTracker> g_tracker;
 std::unique_ptr<TrayIcon> g_tray;
 std::unique_ptr<Updater> g_updater;
 UINT g_taskbarCreatedMsg = 0;
-bool g_hotkeyRegistered = false;
+GlobalHotkey g_hotkey;
 bool g_hotkeyAvailable = true;
 
-// Registers or releases Ctrl+Win+T to match the setting. Registration fails when another app
-// (PowerToys' Always On Top, for one) already owns the combination.
+// Turns Ctrl+Win+T on or off to match the setting.
 void UpdateHotkey(HWND hwnd) {
     bool want = g_config.IsHotkeyEnabled();
-    if (want && !g_hotkeyRegistered) {
-        g_hotkeyRegistered = RegisterHotKey(hwnd, kHotkeyId, MOD_CONTROL | MOD_WIN | MOD_NOREPEAT, 'T') != FALSE;
-        g_hotkeyAvailable = g_hotkeyRegistered;
-        WP_TRACE(L"shortcut %s", g_hotkeyRegistered ? L"registered" : L"is in use by another app");
-    } else if (!want && g_hotkeyRegistered) {
-        UnregisterHotKey(hwnd, kHotkeyId);
-        g_hotkeyRegistered = false;
+    if (want && !g_hotkey.IsActive()) {
+        g_hotkeyAvailable = g_hotkey.Start(hwnd, kHotkeyId);
+    } else if (!want && g_hotkey.IsActive()) {
+        g_hotkey.Stop();
         g_hotkeyAvailable = true;
     }
 }
@@ -81,7 +78,7 @@ void HandleTrayCommand(HWND hwnd, TrayCommand cmd) {
             g_config.SetHotkeyEnabled(!g_config.IsHotkeyEnabled());
             UpdateHotkey(hwnd);
             if (g_config.IsHotkeyEnabled() && !g_hotkeyAvailable && g_tray) {
-                g_tray->NotifyBalloon(L"WinPin", L"Ctrl+Win+T is already used by another app.");
+                g_tray->NotifyBalloon(L"WinPin", L"Ctrl+Win+T could not be set up on this PC.");
             }
             break;
         case TrayCommand::EditExclusions:
@@ -183,8 +180,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             KillTimer(hwnd, kResyncTimerId);
             KillTimer(hwnd, kDisplayTimerId);
             KillTimer(hwnd, kDisplayLateTimerId);
-            if (g_hotkeyRegistered) UnregisterHotKey(hwnd, kHotkeyId);
-            g_hotkeyRegistered = false;
+            g_hotkey.Stop();
             g_updater.reset();
             if (g_tray) g_tray->Remove();
             if (g_tracker) g_tracker->Stop();

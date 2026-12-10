@@ -92,7 +92,7 @@ void TrayIcon::ShowContextMenu(const MenuState& state) {
                 state.enabled ? L"Disable Pin Overlays" : L"Enable Pin Overlays");
     AppendMenuW(menu, MF_STRING | (state.startupEnabled ? MF_CHECKED : 0), kMenuToggleStartup, L"Run at Startup");
     AppendMenuW(menu, MF_STRING | (state.hotkeyEnabled ? MF_CHECKED : 0), kMenuToggleHotkey,
-                state.hotkeyEnabled && !state.hotkeyAvailable ? L"Keyboard Shortcut (Ctrl+Win+T: in use by another app)"
+                state.hotkeyEnabled && !state.hotkeyAvailable ? L"Keyboard Shortcut (Ctrl+Win+T: unavailable)"
                                                               : L"Keyboard Shortcut (Ctrl+Win+T)");
 
     HMENU apps = CreatePopupMenu();

@@ -61,6 +61,8 @@ add_executable(WinPin WIN32
     src/ZOrder.h
     src/Updater.cpp
     src/Updater.h
+    src/Hotkey.cpp
+    src/Hotkey.h
     src/Json.cpp
     src/Json.h
     src/Trace.cpp

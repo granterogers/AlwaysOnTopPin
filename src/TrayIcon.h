@@ -35,7 +35,7 @@ public:
         bool enabled = true;
         bool startupEnabled = false;
         bool hotkeyEnabled = true;
-        bool hotkeyAvailable = true; // false: another app already uses Ctrl+Win+T
+        bool hotkeyAvailable = true; // false: Ctrl+Win+T could not be set up
         std::vector<std::wstring> alwaysOnTopApps;
     };
     void ShowContextMenu(const MenuState& state);
