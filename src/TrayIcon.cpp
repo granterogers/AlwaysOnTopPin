@@ -11,11 +11,14 @@ constexpr UINT_PTR kTrayIconId = 1;
 enum MenuId {
     kMenuToggleEnabled = 1001,
     kMenuToggleStartup,
+    kMenuToggleHotkey,
     kMenuEditExclusions,
     kMenuReloadExclusions,
     kMenuCheckForUpdates,
     kMenuAbout,
     kMenuExit,
+    kMenuAlwaysOnTopFirst = 2001, // one per app in the "Always on Top Apps" submenu
+    kMenuAlwaysOnTopLast = 2999,
 };
 }
 
@@ -80,14 +83,30 @@ void TrayIcon::HandleTrayMessage(LPARAM lParam) {
     }
 }
 
-void TrayIcon::ShowContextMenu(bool enabled, bool startupEnabled) {
+void TrayIcon::ShowContextMenu(const MenuState& state) {
     POINT pt{};
     GetCursorPos(&pt);
 
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : 0), kMenuToggleEnabled,
-                enabled ? L"Disable Pin Overlays" : L"Enable Pin Overlays");
-    AppendMenuW(menu, MF_STRING | (startupEnabled ? MF_CHECKED : 0), kMenuToggleStartup, L"Run at Startup");
+    AppendMenuW(menu, MF_STRING | (state.enabled ? MF_CHECKED : 0), kMenuToggleEnabled,
+                state.enabled ? L"Disable Pin Overlays" : L"Enable Pin Overlays");
+    AppendMenuW(menu, MF_STRING | (state.startupEnabled ? MF_CHECKED : 0), kMenuToggleStartup, L"Run at Startup");
+    AppendMenuW(menu, MF_STRING | (state.hotkeyEnabled ? MF_CHECKED : 0), kMenuToggleHotkey,
+                state.hotkeyEnabled && !state.hotkeyAvailable ? L"Keyboard Shortcut (Ctrl+Win+T: in use by another app)"
+                                                              : L"Keyboard Shortcut (Ctrl+Win+T)");
+
+    HMENU apps = CreatePopupMenu();
+    if (state.alwaysOnTopApps.empty()) {
+        AppendMenuW(apps, MF_STRING | MF_GRAYED, 0, L"None yet: right-click a pin to add its app");
+    } else {
+        AppendMenuW(apps, MF_STRING | MF_GRAYED, 0, L"Click an app to remove it:");
+        UINT id = kMenuAlwaysOnTopFirst;
+        for (const std::wstring& app : state.alwaysOnTopApps) {
+            if (id > kMenuAlwaysOnTopLast) break;
+            AppendMenuW(apps, MF_STRING | MF_CHECKED, id++, app.c_str());
+        }
+    }
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(apps), L"Always on Top Apps");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuEditExclusions, L"Edit Exclusion List...");
     AppendMenuW(menu, MF_STRING, kMenuReloadExclusions, L"Reload Exclusions");
@@ -100,12 +119,20 @@ void TrayIcon::ShowContextMenu(bool enabled, bool startupEnabled) {
     SetForegroundWindow(m_owner);
     int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, m_owner, nullptr);
     PostMessageW(m_owner, WM_NULL, 0, 0);
-    DestroyMenu(menu);
+    DestroyMenu(menu); // and its submenu
 
+    if (cmd >= kMenuAlwaysOnTopFirst && cmd <= kMenuAlwaysOnTopLast) {
+        size_t index = static_cast<size_t>(cmd - kMenuAlwaysOnTopFirst);
+        if (index < state.alwaysOnTopApps.size() && OnRemoveAlwaysOnTopApp) {
+            OnRemoveAlwaysOnTopApp(state.alwaysOnTopApps[index]);
+        }
+        return;
+    }
     if (!cmd || !OnCommand) return;
     switch (cmd) {
         case kMenuToggleEnabled: OnCommand(TrayCommand::ToggleEnabled); break;
         case kMenuToggleStartup: OnCommand(TrayCommand::ToggleStartup); break;
+        case kMenuToggleHotkey: OnCommand(TrayCommand::ToggleHotkey); break;
         case kMenuEditExclusions: OnCommand(TrayCommand::EditExclusions); break;
         case kMenuReloadExclusions: OnCommand(TrayCommand::ReloadExclusions); break;
         case kMenuCheckForUpdates: OnCommand(TrayCommand::CheckForUpdates); break;

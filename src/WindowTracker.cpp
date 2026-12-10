@@ -34,6 +34,27 @@ constexpr unsigned kToggleRetries = 6;
 // Largest screen area read back in one go when sampling title-bar colours (pixels).
 constexpr LONGLONG kMaxSamplePixels = 4000000;
 
+// The executable name ("notepad.exe") of the process that owns hwnd, or empty.
+std::wstring ExeNameOf(HWND hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return {};
+    std::wstring exeName;
+    if (HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t exePath[MAX_PATH] = {};
+        DWORD size = MAX_PATH;
+        if (QueryFullProcessImageNameW(hProc, 0, exePath, &size)) {
+            exeName = exePath;
+            size_t pos = exeName.find_last_of(L"\\/");
+            if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
+        }
+        CloseHandle(hProc);
+    }
+    return exeName;
+}
+
+bool IsTopmost(HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
+
 // The window's title for the trace, without sending it a message (it may be hung).
 std::wstring TitleForTrace(HWND hwnd) {
     wchar_t title[128] = {};
@@ -52,6 +73,7 @@ WindowTracker::~WindowTracker() {
 }
 
 void WindowTracker::Start(HWND msgWnd) {
+    m_msgWnd = msgWnd;
     m_locator.InitAsync(msgWnd, WM_WINPIN_LOCATED);
 
     m_hookLifecycle = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, nullptr,
@@ -256,6 +278,7 @@ void WindowTracker::SweepWindow(HWND hwnd) {
         if (!IsEligible(hwnd) || IsDuplicateOfTracked(hwnd)) return;
         WP_TRACE(L"sweep: picked up %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
         AddWindow(hwnd);
+        ApplyAlwaysOnTop(hwnd);
         UpdateVisibility(hwnd, true);
     } else if (!it->second.visible && !IsIconic(hwnd)) {
         WP_TRACE(L"sweep: %p '%s' is visible again", hwnd, TitleForTrace(hwnd).c_str());
@@ -373,6 +396,7 @@ void WindowTracker::ConsiderWindow(HWND hwnd) {
         }
         WP_TRACE(L"track %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
         AddWindow(hwnd);
+        ApplyAlwaysOnTop(hwnd);
     }
     UpdateVisibility(hwnd, true);
     RepositionOverlay(hwnd);
@@ -411,6 +435,7 @@ void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idCh
             WP_TRACE(L"foreground %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
             SetForeground(hwnd);
             ConsiderWindow(hwnd);
+            if (m_alwaysOnTopPending.count(hwnd)) ApplyAlwaysOnTop(hwnd);
             RestackAll();
             StartRestackBurst();
             break;
@@ -462,32 +487,19 @@ bool WindowTracker::IsEligible(HWND hwnd) const {
         if (wcscmp(cls, excluded) == 0) return false;
     }
 
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid) {
-        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (hProc) {
-            wchar_t exePath[MAX_PATH] = {};
-            DWORD size = MAX_PATH;
-            if (QueryFullProcessImageNameW(hProc, 0, exePath, &size)) {
-                std::wstring exeName = exePath;
-                size_t pos = exeName.find_last_of(L"\\/");
-                if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
-                if (m_config.IsExcluded(exeName)) {
-                    CloseHandle(hProc);
-                    return false;
-                }
-            }
-            CloseHandle(hProc);
-        }
-    }
+    std::wstring exeName = ExeNameOf(hwnd);
+    if (!exeName.empty() && m_config.IsExcluded(exeName)) return false;
 
     return true;
 }
 
 void WindowTracker::AddWindow(HWND hwnd) {
     Tracked tracked;
-    tracked.overlay = std::make_unique<PinOverlay>(m_hInstance, hwnd, [this](HWND t) { ToggleWindow(t); });
+    // The menu is shown from the message loop, not from inside the pin's own window procedure:
+    // the pin can be destroyed while its menu is open (its window closed).
+    tracked.overlay = std::make_unique<PinOverlay>(
+        m_hInstance, hwnd, [this](HWND t) { ToggleWindow(t); },
+        [this](HWND t) { PostMessageW(m_msgWnd, WM_WINPIN_PINMENU, reinterpret_cast<WPARAM>(t), 0); });
     tracked.border = std::make_unique<BorderOverlay>(m_hInstance);
 
     LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -505,6 +517,7 @@ void WindowTracker::RemoveWindow(HWND hwnd) {
     m_overlayHwnds.erase(it->second.overlay->Handle());
     m_overlayHwnds.erase(it->second.border->Handle());
     m_locator.Forget(hwnd);
+    m_alwaysOnTopPending.erase(hwnd);
     m_tracked.erase(it);
 }
 
@@ -585,13 +598,18 @@ void WindowTracker::RepositionOverlay(HWND hwnd) {
 }
 
 void WindowTracker::ToggleWindow(HWND hwnd) {
-    auto it = m_tracked.find(hwnd);
-    if (it == m_tracked.end()) return;
-
+    if (!m_tracked.count(hwnd)) return;
     // The window's real state, not the overlay's last look at it: something else may have
     // changed it since (the app itself, another tool), and toggling from a stale state would
     // re-apply the state the window already has, so the click would seem to do nothing.
-    bool wasPinned = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    SetPinnedState(hwnd, !IsTopmost(hwnd), true);
+}
+
+void WindowTracker::SetPinnedState(HWND hwnd, bool want, bool activate) {
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) return;
+    bool wasPinned = IsTopmost(hwnd);
+    m_alwaysOnTopPending.erase(hwnd);
     // A new click on this pin supersedes a retry of the last one.
     if (m_retryTimer && m_retryHwnd == hwnd) {
         KillTimer(nullptr, m_retryTimer);
@@ -602,8 +620,13 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
     // Like the native caption buttons, a click on the pin activates its window. Windows also
     // ignores making a background app's window topmost (SetWindowPos needs the owning process
     // to have foreground rights), and WinPin, having just received the click, may hand them over.
-    if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd)) {
+    if (activate && GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd)) {
         WP_TRACE(L"toggle %p: could not activate it", hwnd);
+    }
+    if (wasPinned == want) {
+        it->second.overlay->SetPinned(want);
+        RepositionOverlay(hwnd);
+        return;
     }
     ToggleResult result = TopmostToggle::Toggle(hwnd, wasPinned);
     WP_TRACE(L"toggle %p '%s': was pinned %d, result %d, topmost now %d", hwnd, TitleForTrace(hwnd).c_str(),
@@ -614,10 +637,10 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
         case ToggleResult::NowNormal: {
             // SetWindowPos can report success without applying the change (seen on Windows 11
             // when another app had just taken the foreground); keep at it briefly.
-            bool want = result == ToggleResult::NowTopmost;
-            it->second.overlay->SetPinned(want);
+            bool nowPinned = result == ToggleResult::NowTopmost;
+            it->second.overlay->SetPinned(nowPinned);
             RepositionOverlay(hwnd);
-            if (((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != want) StartToggleRetry(hwnd, want);
+            if (IsTopmost(hwnd) != nowPinned) StartToggleRetry(hwnd, nowPinned);
             break;
         }
         case ToggleResult::FailedElevated:
@@ -628,5 +651,105 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
             break;
         case ToggleResult::FailedOther:
             break;
+    }
+}
+
+void WindowTracker::ApplyAlwaysOnTop(HWND hwnd) {
+    auto it = m_tracked.find(hwnd);
+    if (it == m_tracked.end()) return;
+    if (!m_alwaysOnTopPending.count(hwnd) && !m_config.IsAlwaysOnTopApp(ExeNameOf(hwnd))) return;
+    if (IsTopmost(hwnd)) {
+        m_alwaysOnTopPending.erase(hwnd);
+        it->second.overlay->SetPinned(true);
+        return;
+    }
+    WP_TRACE(L"always on top: pinning %p '%s'", hwnd, TitleForTrace(hwnd).c_str());
+    SetPinnedState(hwnd, true, false);
+    // Only the foreground app's windows can be made topmost reliably: try again once it is.
+    if (!IsTopmost(hwnd) && GetForegroundWindow() != hwnd) m_alwaysOnTopPending.insert(hwnd);
+}
+
+void WindowTracker::PinAppWindows(const std::wstring& exeName) {
+    std::vector<HWND> matches;
+    for (const auto& [hwnd, tracked] : m_tracked) {
+        if (_wcsicmp(ExeNameOf(hwnd).c_str(), exeName.c_str()) == 0) matches.push_back(hwnd);
+    }
+    for (HWND hwnd : matches) {
+        if (IsTopmost(hwnd)) continue;
+        m_alwaysOnTopPending.insert(hwnd);
+        ApplyAlwaysOnTop(hwnd);
+    }
+}
+
+void WindowTracker::ToggleForeground() {
+    HWND fg = GetForegroundWindow();
+    HWND hwnd = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!hwnd) return;
+    if (m_tracked.count(hwnd)) {
+        WP_TRACE(L"shortcut: toggling %p", hwnd);
+        ToggleWindow(hwnd);
+        return;
+    }
+    // A window without a pin (full-screen, captionless, or while overlays are disabled) can be
+    // pinned from the keyboard too, but never the desktop, the taskbar or WinPin's own windows.
+    if (!IsWindowVisible(hwnd) || hwnd == GetShellWindow() || m_overlayHwnds.count(hwnd)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) return;
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, 64);
+    static const wchar_t* kShellClasses[] = {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"Progman", L"WorkerW"};
+    for (auto* shellClass : kShellClasses) {
+        if (wcscmp(cls, shellClass) == 0) return;
+    }
+    bool wasPinned = IsTopmost(hwnd);
+    ToggleResult result = TopmostToggle::Toggle(hwnd, wasPinned);
+    WP_TRACE(L"shortcut: toggled untracked %p '%s', result %d", hwnd, TitleForTrace(hwnd).c_str(),
+             static_cast<int>(result));
+    if (result == ToggleResult::FailedElevated && !m_elevationNoticeShown) {
+        m_elevationNoticeShown = true;
+        if (OnElevationFailure) OnElevationFailure();
+    }
+}
+
+void WindowTracker::ShowPinMenu(HWND target) {
+    if (!IsWindow(target) || !m_tracked.count(target)) return;
+    enum : UINT { kTogglePin = 1, kAlwaysPin = 2 };
+    std::wstring exeName = ExeNameOf(target);
+    bool pinned = IsTopmost(target);
+    bool always = m_config.IsAlwaysOnTopApp(exeName);
+
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, kTogglePin, pinned ? L"Unpin" : L"Pin on Top");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    std::wstring alwaysText = L"Always Pin " + (exeName.empty() ? std::wstring(L"This App") : exeName);
+    AppendMenuW(menu, MF_STRING | (always ? MF_CHECKED : 0) | (exeName.empty() ? MF_GRAYED : 0), kAlwaysPin,
+                alwaysText.c_str());
+
+    // The menu needs a foreground window of WinPin's to dismiss properly when the user clicks
+    // away; the window that had the foreground gets it back afterwards.
+    HWND previous = GetForegroundWindow();
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(m_msgWnd);
+    UINT cmd = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y,
+                                                  m_msgWnd, nullptr));
+    PostMessageW(m_msgWnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    WP_TRACE(L"pin menu for %p: command %u", target, cmd);
+
+    bool targetAlive = IsWindow(target) && m_tracked.count(target);
+    if (cmd == kTogglePin && targetAlive) {
+        ToggleWindow(target); // activates it, like a click on the pin
+    } else if (cmd == kAlwaysPin && !exeName.empty()) {
+        m_config.SetAlwaysOnTopApp(exeName, !always);
+        if (!always) {
+            if (targetAlive) SetForegroundWindow(target);
+            PinAppWindows(exeName);
+        } else if (previous && IsWindow(previous)) {
+            SetForegroundWindow(previous);
+        }
+    } else if (previous && IsWindow(previous)) {
+        SetForegroundWindow(previous);
     }
 }

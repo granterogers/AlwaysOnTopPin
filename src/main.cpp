@@ -25,18 +25,39 @@ constexpr UINT kDisplayLateMs = 2500;
 // One WinPin per user session; an updated instance waits here for the old one to exit.
 constexpr wchar_t kSingleInstanceMutex[] = L"Local\\WinPin.SingleInstance.6f1c2d9e";
 constexpr DWORD kUpdateHandoverWaitMs = 30000;
+// Ctrl+Win+T pins or unpins the active window.
+constexpr int kHotkeyId = 1;
 
 Config g_config;
 std::unique_ptr<WindowTracker> g_tracker;
 std::unique_ptr<TrayIcon> g_tray;
 std::unique_ptr<Updater> g_updater;
 UINT g_taskbarCreatedMsg = 0;
+bool g_hotkeyRegistered = false;
+bool g_hotkeyAvailable = true;
+
+// Registers or releases Ctrl+Win+T to match the setting. Registration fails when another app
+// (PowerToys' Always On Top, for one) already owns the combination.
+void UpdateHotkey(HWND hwnd) {
+    bool want = g_config.IsHotkeyEnabled();
+    if (want && !g_hotkeyRegistered) {
+        g_hotkeyRegistered = RegisterHotKey(hwnd, kHotkeyId, MOD_CONTROL | MOD_WIN | MOD_NOREPEAT, 'T') != FALSE;
+        g_hotkeyAvailable = g_hotkeyRegistered;
+        WP_TRACE(L"shortcut %s", g_hotkeyRegistered ? L"registered" : L"is in use by another app");
+    } else if (!want && g_hotkeyRegistered) {
+        UnregisterHotKey(hwnd, kHotkeyId);
+        g_hotkeyRegistered = false;
+        g_hotkeyAvailable = true;
+    }
+}
 
 void ShowAbout(HWND owner) {
     MessageBoxW(owner,
                 L"WinPin v" WINPIN_VERSION_WSTR L"\n\n"
                 L"Adds a pin button next to every window's minimize button. Click it to keep "
                 L"that window always on top; click again to release it.\n\n"
+                L"Ctrl+Win+T pins or unpins the active window. Right-click a pin to have every "
+                L"window of that app pinned when it opens.\n\n"
                 L"WinPin updates itself from GitHub Releases: it checks every 15 minutes and "
                 L"installs new versions silently (use \"Check for Updates\" to check now).\n\n"
                 L"Known limitations:\n"
@@ -55,6 +76,13 @@ void HandleTrayCommand(HWND hwnd, TrayCommand cmd) {
             break;
         case TrayCommand::ToggleStartup:
             g_config.SetStartupEnabled(!g_config.IsStartupEnabled());
+            break;
+        case TrayCommand::ToggleHotkey:
+            g_config.SetHotkeyEnabled(!g_config.IsHotkeyEnabled());
+            UpdateHotkey(hwnd);
+            if (g_config.IsHotkeyEnabled() && !g_hotkeyAvailable && g_tray) {
+                g_tray->NotifyBalloon(L"WinPin", L"Ctrl+Win+T is already used by another app.");
+            }
             break;
         case TrayCommand::EditExclusions:
             g_config.OpenInEditor();
@@ -128,6 +156,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (g_tracker) g_tracker->OnLocated(lParam);
             return 0;
 
+        case WM_WINPIN_PINMENU:
+            if (g_tracker) g_tracker->ShowPinMenu(reinterpret_cast<HWND>(wParam));
+            return 0;
+
+        case WM_HOTKEY:
+            if (wParam == kHotkeyId && g_tracker) g_tracker->ToggleForeground();
+            return 0;
+
         case WM_WINPIN_TRAYICON:
             if (g_tray) g_tray->HandleTrayMessage(lParam);
             return 0;
@@ -147,6 +183,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             KillTimer(hwnd, kResyncTimerId);
             KillTimer(hwnd, kDisplayTimerId);
             KillTimer(hwnd, kDisplayLateTimerId);
+            if (g_hotkeyRegistered) UnregisterHotKey(hwnd, kHotkeyId);
+            g_hotkeyRegistered = false;
             g_updater.reset();
             if (g_tray) g_tray->Remove();
             if (g_tracker) g_tracker->Stop();
@@ -206,9 +244,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     g_tracker = std::make_unique<WindowTracker>(hInstance, g_config);
     g_tray = std::make_unique<TrayIcon>(hiddenWnd, hInstance);
 
-    g_tray->OnRequestMenu = [hiddenWnd]() {
-        g_tray->ShowContextMenu(g_tracker->IsEnabled(), g_config.IsStartupEnabled());
+    g_tray->OnRequestMenu = []() {
+        TrayIcon::MenuState state;
+        state.enabled = g_tracker->IsEnabled();
+        state.startupEnabled = g_config.IsStartupEnabled();
+        state.hotkeyEnabled = g_config.IsHotkeyEnabled();
+        state.hotkeyAvailable = g_hotkeyAvailable;
+        state.alwaysOnTopApps = g_config.AlwaysOnTopApps();
+        g_tray->ShowContextMenu(state);
     };
+    g_tray->OnRemoveAlwaysOnTopApp = [](const std::wstring& app) { g_config.SetAlwaysOnTopApp(app, false); };
     g_tray->OnCommand = [hiddenWnd](TrayCommand cmd) { HandleTrayCommand(hiddenWnd, cmd); };
 
     g_tracker->OnElevationFailure = []() {
@@ -217,6 +262,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
 
     g_tracker->Start(hiddenWnd);
     g_tray->Show();
+    UpdateHotkey(hiddenWnd);
     SetTimer(hiddenWnd, kResyncTimerId, kResyncIntervalMs, nullptr);
 
     g_updater = std::make_unique<Updater>(hiddenWnd);

@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <memory>
 #include <functional>
+#include <string>
 #include "PinOverlay.h"
 #include "BorderOverlay.h"
 #include "ButtonLocator.h"
@@ -12,6 +13,8 @@ class Config;
 
 // Posted to the tracker's message window when a background caption-button lookup finishes.
 #define WM_WINPIN_LOCATED (WM_APP + 3)
+// Posted to the tracker's message window when a pin is right-clicked (wParam: its window).
+#define WM_WINPIN_PINMENU (WM_APP + 4)
 
 // Owns SetWinEventHook subscriptions, window eligibility checks, and the HWND -> PinOverlay map.
 class WindowTracker {
@@ -39,6 +42,15 @@ public:
     // buttons and repaint every overlay.
     void OnDisplayChanged();
 
+    // Ctrl+Win+T: pins or unpins the active window.
+    void ToggleForeground();
+
+    // A pin was right-clicked (WM_WINPIN_PINMENU): its menu of pin/unpin and "always pin".
+    void ShowPinMenu(HWND target);
+
+    // An app was added to the always-on-top list: pin its windows that are open now.
+    void PinAppWindows(const std::wstring& exeName);
+
     std::function<void()> OnElevationFailure;
 
 private:
@@ -65,6 +77,11 @@ private:
     void UpdateVisibility(HWND hwnd, bool visible);
     void RepositionOverlay(HWND hwnd);
     void ToggleWindow(HWND hwnd);
+    // Pins or unpins hwnd; activate first when the user asked for it (a click, the shortcut).
+    void SetPinnedState(HWND hwnd, bool want, bool activate);
+    // A newly tracked window of an always-on-top app is pinned once; a window whose pin
+    // didn't take (its app wasn't in the foreground) is tried again when it is activated.
+    void ApplyAlwaysOnTop(HWND hwnd);
 
     // Safety net for missed WinEvents (they are dropped when a burst outruns the queue, and
     // apps can show or destroy windows in ways that don't raise them): forgets windows that
@@ -97,6 +114,8 @@ private:
 
     std::unordered_map<HWND, Tracked> m_tracked;
     std::unordered_set<HWND> m_overlayHwnds;
+    std::unordered_set<HWND> m_alwaysOnTopPending;
+    HWND m_msgWnd = nullptr;
 
     HWINEVENTHOOK m_hookLifecycle = nullptr;
     HWINEVENTHOOK m_hookMinimize = nullptr;

@@ -7,7 +7,8 @@
 // window's minimize button. The tracker keeps it stacked directly above its target window.
 class PinOverlay {
 public:
-    PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND)> onClick);
+    PinOverlay(HINSTANCE hInstance, HWND target, std::function<void(HWND)> onClick,
+               std::function<void(HWND)> onRightClick = nullptr);
     ~PinOverlay();
 
     PinOverlay(const PinOverlay&) = delete;
@@ -60,6 +61,7 @@ private:
     bool m_active = true;
     bool m_visible = false;
     std::function<void(HWND)> m_onClick;
+    std::function<void(HWND)> m_onRightClick;
 
     RECT m_lastRect{0, 0, 0, 0};
     UINT m_lastDpi = 96;

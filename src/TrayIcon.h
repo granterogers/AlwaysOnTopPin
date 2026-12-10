@@ -3,12 +3,14 @@
 #include <shellapi.h>
 #include <functional>
 #include <string>
+#include <vector>
 
 #define WM_WINPIN_TRAYICON (WM_APP + 1)
 
 enum class TrayCommand {
     ToggleEnabled,
     ToggleStartup,
+    ToggleHotkey,
     EditExclusions,
     ReloadExclusions,
     CheckForUpdates,
@@ -29,11 +31,20 @@ public:
     // Call from the owner's WndProc when it receives WM_WINPIN_TRAYICON.
     void HandleTrayMessage(LPARAM lParam);
 
-    void ShowContextMenu(bool enabled, bool startupEnabled);
+    struct MenuState {
+        bool enabled = true;
+        bool startupEnabled = false;
+        bool hotkeyEnabled = true;
+        bool hotkeyAvailable = true; // false: another app already uses Ctrl+Win+T
+        std::vector<std::wstring> alwaysOnTopApps;
+    };
+    void ShowContextMenu(const MenuState& state);
     void NotifyBalloon(const std::wstring& title, const std::wstring& message);
 
     std::function<void()> OnRequestMenu;
     std::function<void(TrayCommand)> OnCommand;
+    // An app was picked from the "Always on Top Apps" submenu: take it off the list.
+    std::function<void(const std::wstring&)> OnRemoveAlwaysOnTopApp;
 
 private:
     HICON CreateAppIcon(bool enabled);
