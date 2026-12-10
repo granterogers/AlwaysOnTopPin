@@ -58,6 +58,16 @@ jobs:
           "Installed and running: pid $($p.Id) $($p.Path)"
           $p | Stop-Process -Force
 
+      - name: Keep Windows' first-run screens out of the way
+        shell: powershell
+        run: |
+          # The windows-11-arm image can show the full-screen "Choose privacy settings for your
+          # device" page in the middle of a run; it covers the desktop and takes all input.
+          reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement /v ScoobeSystemSettingEnabled /t REG_DWORD /d 0 /f
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager /v SubscribedContent-310093Enabled /t REG_DWORD /d 0 /f
+          Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | ForEach-Object { "Stopping $($_.ProcessName)"; Stop-Process -Id $_.Id -Force }
+
       - name: UI matrix (built-in scenarios)
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run-matrix.ps1 -Exe build-arm64\WinPin.exe -Out ui-out -ScaleStep 1 -Only '^(winforms|dialog|toolwindow|nomaximize|wpf|notepad|cmd-console|explorer|regedit|edge|overlap|twomax|minimize|fullscreen|idle|winpin)'
@@ -65,7 +75,9 @@ jobs:
       - name: Feature test
         if: always()
         shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\features\run-features.ps1 -Exe build-arm64\WinPin.exe -Out features-out
+        run: |
+          Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | ForEach-Object { "Stopping $($_.ProcessName)"; Stop-Process -Id $_.Id -Force }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\features\run-features.ps1 -Exe build-arm64\WinPin.exe -Out features-out
 
       - name: Upload results
         if: always()

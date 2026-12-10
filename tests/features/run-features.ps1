@@ -23,6 +23,11 @@ $checks = New-Object System.Collections.ArrayList
 function Check($name, [bool]$ok, $detail = '') {
     [void]$checks.Add([ordered]@{ name = $name; ok = $ok; detail = "$detail" })
     Log ("{0} {1} {2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $detail)
+    if (-not $ok) {
+        $fg = [H]::GetForegroundWindow()
+        $proc = try { (Get-Process -Id ([H]::PidOf($fg))).ProcessName } catch { '?' }
+        Log ("    foreground: {0} '{1}' ({2})" -f [H]::ClassOf($fg), [H]::TitleOf($fg), $proc)
+    }
 }
 function Shot($name) { [H]::Shot(0, 0, $screen.Width, $screen.Height, "$Out\$name.png", 1) }
 
