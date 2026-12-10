@@ -151,7 +151,10 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
     `WS_EX_TOOLWINDOW` popup for this reason (and `TaskbarCreated` is allowed through UIPI).
 18. **`SetWindowPos(HWND_TOPMOST)` is silently ignored** for a window whose process doesn't have
     foreground rights (it returns TRUE). WinPin has them right after the user's click, so it calls
-    `SetForegroundWindow(target)` first. Always read back `WS_EX_TOPMOST` rather than trusting the call.
+    `SetForegroundWindow(target)` first. Always read back `WS_EX_TOPMOST` rather than trusting the call:
+    on Windows 11 even `HWND_NOTOPMOST` occasionally returned TRUE without applying (both times while a
+    newly started Windows Terminal was taking the foreground), so `ToggleWindow` re-applies it every
+    50 ms, up to 6 times.
 19. **`HWND_NOTOPMOST` doesn't move an already non-topmost window**; `ZOrder` uses `HWND_TOP` then.
 20. **Stale DPI after a scale change:** some Per-Monitor-V2 windows (WinForms tool windows seen)
     keep returning the old `GetDpiForWindow` while Windows draws their caption at the new DPI, and

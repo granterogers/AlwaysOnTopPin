@@ -85,6 +85,12 @@ private:
     void OnRestackBurst();
     static void CALLBACK RestackBurstProc(HWND, UINT, UINT_PTR, DWORD);
 
+    // Re-applies a pin/unpin that Windows reported done but didn't apply (seen while another
+    // app was taking the foreground): checked again every few tens of ms, a few times.
+    void StartToggleRetry(HWND hwnd, bool wantPinned);
+    void OnToggleRetry();
+    static void CALLBACK ToggleRetryProc(HWND, UINT, UINT_PTR, DWORD);
+
     HINSTANCE m_hInstance;
     Config& m_config;
     ButtonLocator m_locator;
@@ -101,6 +107,10 @@ private:
     HWND m_foreground = nullptr;
     UINT_PTR m_burstTimer = 0;
     ULONGLONG m_burstStart = 0;
+    UINT_PTR m_retryTimer = 0;
+    HWND m_retryHwnd = nullptr;
+    bool m_retryWantPinned = false;
+    unsigned m_retryCount = 0;
     unsigned m_tick = 0;
     bool m_enabled = true;
     bool m_elevationNoticeShown = false;

@@ -91,7 +91,9 @@ public static class S {
             if (!IsWindowVisible(w) || Cloaked(w)) continue;
             string cls = ClassOf(w);
             if (cls == "WinPinOverlayWnd" || cls == "WinPinBorderWnd") continue;
-            RECT f = Frame(w);
+            // The window rect, not the visible frame: the invisible resize borders take clicks
+            // too, so a pin within ~7 px of a window above its own is covered for the mouse.
+            RECT f = Rect(w);
             if (x >= f.Left && x < f.Right && y >= f.Top && y < f.Bottom) return true;
         }
         return false;

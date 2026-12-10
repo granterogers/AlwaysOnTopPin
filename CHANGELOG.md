@@ -18,6 +18,8 @@ random-use soak, on Windows 11 and Windows 10).
   - After a window comes to the front, its pin is re-stacked above it for a moment, as the
     window can be raised after the change is announced.
   - A click toggles from the window's real state, even if something else changed it.
+  - A pin or unpin that Windows reports done but doesn't apply (seen while another app
+    was taking the foreground) is re-applied until it sticks.
 - **Pinning a window in the background works.** Clicking its pin now activates the window,
   as the native caption buttons do; before, Windows silently ignored making another app's
   background window topmost.

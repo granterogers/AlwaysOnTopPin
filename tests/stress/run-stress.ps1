@@ -87,9 +87,10 @@ function TogglePin($h) {
     $c = Center $r
     if ([S]::CoveredByOther($h, $c.X, $c.Y)) { return 'covered' }
     $before = [S]::IsTopmost($h)
+    $under = UnderCursor $c
     [S]::Clicks($c.X, $c.Y, 1, 0); Start-Sleep -Milliseconds 250
     if ([S]::IsTopmost($h) -ne $before) { return 'ok' }
-    if ($script:clickDiag -lt 3) { $script:clickDiag++; Log "  click did not toggle '$([S]::TitleOf($h))' pin $r; $(UnderCursor $c)" }
+    if ($script:clickDiag -lt 6) { $script:clickDiag++; Log "  click did not toggle '$([S]::TitleOf($h))' pin $r; just before the click $under" }
     return 'missed'
 }
 # Unpins every stress window through the API, so a phase starts from a known state.

@@ -18,6 +18,9 @@ constexpr unsigned kSweepEveryTicks = 4;
 // After a foreground change, re-check the pins' stacking this often, for this long.
 constexpr UINT kBurstIntervalMs = 40;
 constexpr ULONGLONG kBurstDurationMs = 1200;
+// A pin/unpin that didn't take is re-applied this often, at most this many times.
+constexpr UINT kToggleRetryMs = 50;
+constexpr unsigned kToggleRetries = 6;
 // Largest screen area read back in one go when sampling title-bar colours (pixels).
 constexpr LONGLONG kMaxSamplePixels = 4000000;
 
@@ -57,6 +60,7 @@ void WindowTracker::Start(HWND msgWnd) {
 
 void WindowTracker::Stop() {
     if (m_burstTimer) { KillTimer(nullptr, m_burstTimer); m_burstTimer = 0; }
+    if (m_retryTimer) { KillTimer(nullptr, m_retryTimer); m_retryTimer = 0; }
     if (m_hookLifecycle) { UnhookWinEvent(m_hookLifecycle); m_hookLifecycle = nullptr; }
     if (m_hookMinimize) { UnhookWinEvent(m_hookMinimize); m_hookMinimize = nullptr; }
     if (m_hookLocation) { UnhookWinEvent(m_hookLocation); m_hookLocation = nullptr; }
@@ -256,6 +260,44 @@ void WindowTracker::StartRestackBurst() {
 
 void CALLBACK WindowTracker::RestackBurstProc(HWND, UINT, UINT_PTR, DWORD) {
     if (s_instance) s_instance->OnRestackBurst();
+}
+
+void WindowTracker::StartToggleRetry(HWND hwnd, bool wantPinned) {
+    m_retryHwnd = hwnd;
+    m_retryWantPinned = wantPinned;
+    m_retryCount = 0;
+    if (!m_retryTimer) m_retryTimer = SetTimer(nullptr, 0, kToggleRetryMs, &WindowTracker::ToggleRetryProc);
+}
+
+void CALLBACK WindowTracker::ToggleRetryProc(HWND, UINT, UINT_PTR, DWORD) {
+    if (s_instance) s_instance->OnToggleRetry();
+}
+
+void WindowTracker::OnToggleRetry() {
+    HWND hwnd = m_retryHwnd;
+    auto it = m_tracked.find(hwnd);
+    bool done = it == m_tracked.end() || !IsWindow(hwnd);
+    if (!done) {
+        bool now = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        if (now == m_retryWantPinned) {
+            WP_TRACE(L"toggle %p: applied after %u retries", hwnd, m_retryCount);
+            done = true;
+        } else if (m_retryCount >= kToggleRetries) {
+            WP_TRACE(L"toggle %p: gave up, topmost still %d", hwnd, now ? 1 : 0);
+            it->second.overlay->SetPinned(now);
+            RepositionOverlay(hwnd);
+            done = true;
+        } else {
+            ++m_retryCount;
+            TopmostToggle::Toggle(hwnd, !m_retryWantPinned);
+            RepositionOverlay(hwnd);
+        }
+    }
+    if (done && m_retryTimer) {
+        KillTimer(nullptr, m_retryTimer);
+        m_retryTimer = 0;
+        m_retryHwnd = nullptr;
+    }
 }
 
 void WindowTracker::OnRestackBurst() {
@@ -540,6 +582,12 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
     // changed it since (the app itself, another tool), and toggling from a stale state would
     // re-apply the state the window already has, so the click would seem to do nothing.
     bool wasPinned = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    // A new click on this pin supersedes a retry of the last one.
+    if (m_retryTimer && m_retryHwnd == hwnd) {
+        KillTimer(nullptr, m_retryTimer);
+        m_retryTimer = 0;
+        m_retryHwnd = nullptr;
+    }
 
     // Like the native caption buttons, a click on the pin activates its window. Windows also
     // ignores making a background app's window topmost (SetWindowPos needs the owning process
@@ -553,13 +601,15 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
 
     switch (result) {
         case ToggleResult::NowTopmost:
-            it->second.overlay->SetPinned(true);
+        case ToggleResult::NowNormal: {
+            // SetWindowPos can report success without applying the change (seen on Windows 11
+            // when another app had just taken the foreground); keep at it briefly.
+            bool want = result == ToggleResult::NowTopmost;
+            it->second.overlay->SetPinned(want);
             RepositionOverlay(hwnd);
+            if (((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != want) StartToggleRetry(hwnd, want);
             break;
-        case ToggleResult::NowNormal:
-            it->second.overlay->SetPinned(false);
-            RepositionOverlay(hwnd);
-            break;
+        }
         case ToggleResult::FailedElevated:
             if (!m_elevationNoticeShown) {
                 m_elevationNoticeShown = true;
