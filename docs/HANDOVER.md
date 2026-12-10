@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.1.2 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.0**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -23,8 +23,10 @@ src/PinOverlay.*       per-window layered pin cell: paint, hover, hit-testing, c
 src/BorderOverlay.*    click-through blue ring on the visible DWM frame when pinned
 src/PinGlyph.*         icon-font pin glyph (shared with tray icon)
 src/TopmostToggle.*    SetWindowPos TOPMOST/NOTOPMOST + elevation (UIPI) failure detection
-src/TrayIcon.*         Shell_NotifyIcon + context menu
-src/Config.*           winpin.exclude.txt (only if the user opens it), run-at-startup registry value
+src/TrayIcon.*         Shell_NotifyIcon + context menu (incl. shortcut switch, "Always on Top Apps" submenu)
+src/Config.*           winpin.exclude.txt (only if the user opens it), run-at-startup registry value,
+                       HKCU\Software\WinPin: Hotkey (DWORD), AlwaysOnTopApps (REG_MULTI_SZ, lower-case exe names)
+src/Hotkey.*           Ctrl+Win+T: RegisterHotKey, else a WH_KEYBOARD_LL hook on its own thread
 src/Updater.*          self-update: GitHub latest-release check (1 min after start, then 15 min),
                        download + SHA-256 verify, in-place swap, restart; logs only to WINPIN_TRACE
 src/Json.*             minimal JSON reader for the releases API
@@ -33,15 +35,19 @@ src/ZOrder.*           keeps a pin/border directly above its own target window i
 src/dpi_utils.*        effective DPI (monitor DPI for DPI-unaware and stale-DPI windows), Scale(), Win11 detect
 src/Trace.*            opt-in diagnostic trace (WINPIN_TRACE=<file>); off and free by default
 app.manifest, winpin.rc  Per-Monitor V2 DPI manifest, embedded via the .rc (linker manifest is off)
-scripts/build.bat      one-command local build (vswhere -> vcvars64 -> CMake/NMake)
+scripts/build.bat      one-command local build (vswhere -> vcvars -> CMake/NMake); `build.bat arm64` -> build-arm64\
 scripts/install.ps1    one-line installer (published as a release asset): irm .../install.ps1 | iex
 .github/workflows      build.yml: build on main/PRs. release.yml: publish vX from main when new.
                        ui-matrix.yml / update-test.yml: UI matrix and updater test on work branches
+                       features.yml: shortcut + pin menu + always-pin test. arm64.yml: native ARM64
+                       build, install and tests on the windows-11-arm runner
 tests/ui               run-matrix.ps1 (+ Harness.cs, TestWindow.ps1): cross-app UI test, screenshots, report
 tests/update           run-update-test.ps1: end-to-end updater + install test (throwaway VM only)
 tests/stress           run-stress.ps1 (+ Stress.cs, WindowFarm.ps1, Sampler.ps1): stress test, workflow stress.yml
 tests/probe            WinPinProbe.exe (-DWINPIN_BUILD_PROBE=ON): prints what ButtonLocator sees for an HWND
-tests/apps             run-app.ps1: WinPin next to new Teams / ChatGPT / ChatGPT Classic (Store apps), workflow apps.yml
+tests/apps             run-app.ps1: WinPin next to 17 real apps installed with winget (Teams, ChatGPT, Slack,
+                       Discord, Obsidian, ...), verdict.json per app, workflow apps.yml
+tests/features         run-features.ps1: Ctrl+Win+T, pin right-click menu, always-pin rule (builds pinme.exe)
 tests/demo             record-demo.ps1 (+ Recorder.cs, article/notes.html): records the README demo on a VM,
                        workflow demo.yml; make-gif.py draws the cursor in and encodes the GIF (Pillow + ffmpeg)
 docs/images            README images: banner, demo GIFs, title-bar states, social preview card
@@ -193,6 +199,29 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
     - The Store apps install on the windows-2025 image with
       `winget install --id <StoreId> --source msstore` (9PLM9XGG6VKS = ChatGPT,
       9NT1R1C2HH7J = ChatGPT Classic); windows-2022 has no winget.
+    - *Obsidian*: no UIA at all; its buttons (min + close, no maximize) are page content that
+      answers `HTCLIENT` between `HTCAPTION` title bar, 1 px of `HTCAPTION` between them.
+      `ClientButtonBlock` takes such a block of button-sized `HTCLIENT` islands flush right.
+    - Discord's installer starts Discord; apps.yml closes what an installer started. Spotify's
+      installer refuses to run elevated, so it isn't in the matrix.
+24. **Ctrl+Win+T on Windows 11 24H2** (build 26100): Explorer registers every Win+T variant
+    (Ctrl+Win+T, Alt+Win+T, Ctrl+Shift+Win+T all fail in `RegisterHotKey`; Windows 10 leaves
+    them free). `GlobalHotkey` then uses a low-level keyboard hook on a dedicated thread (so it
+    never waits on the UI thread), swallows the T down/up and sends a filler key (VK 0xFF,
+    tagged in `dwExtraInfo`) so the Win release doesn't open Start. The hook posts `WM_HOTKEY`,
+    which, unlike a real hotkey, gives WinPin no foreground rights; the target is the foreground
+    window already, so the topmost change works anyway.
+25. **The pin's right-click menu** is shown from the main window's message loop
+    (`WM_WINPIN_PINMENU`), not from inside the pin's WndProc: the pin can be destroyed while its
+    menu is open. The hidden main window takes the foreground for the menu (required for it to
+    close on an outside click) and the previous foreground window gets it back afterwards.
+26. **Always-pin rule** pins a window once, when it is first tracked (or when its app is
+    activated, if the first try didn't take because another app had the foreground). It never
+    re-pins a window the user unpinned.
+27. **ARM64:** `app.manifest` must not name `amd64` (now `*`), or the ARM64 exe fails with a
+    side-by-side error. The updater picks its asset at compile time (`_M_ARM64` ->
+    `WinPin-arm64.exe`); install.ps1 reads the native architecture from the registry because
+    PowerShell itself may be running emulated.
 
 ## 6. How it was verified (and what wasn't)
 
@@ -236,8 +265,9 @@ both images; see the CHANGELOG for what v2.0 failed.
   `version.h` from it, which feeds the VERSIONINFO resource, the tray tooltip, About and the updater.
 - **`release.yml`** runs on every push to `main`: if release `v<version>` doesn't exist yet it
   builds with `scripts\build.bat`, checks static CRT and the embedded version, and publishes the
-  release (tag created at that commit) with `WinPin.exe`, `WinPin.exe.sha256`, `install.ps1` and
-  the version's CHANGELOG section. So: bump the version + CHANGELOG in the PR, merge, done.
+  release (tag created at that commit) with `WinPin.exe`, `WinPin.exe.sha256`,
+  `WinPin-arm64.exe`, `WinPin-arm64.exe.sha256`, `install.ps1` and the version's CHANGELOG
+  section (the ARM64 exe is cross-compiled on the x64 runner and machine-checked with dumpbin). So: bump the version + CHANGELOG in the PR, merge, done.
 - The user-level hook that auto-tags pushes to `main` (minor bumps) predates this and is not
   needed any more; its tags don't affect the updater, which only looks at the latest *release*.
   Disable it to avoid stray tags. **Don't tag manually.**
@@ -264,12 +294,14 @@ both images; see the CHANGELOG for what v2.0 failed.
 1. Code-sign the exe (SmartScreen) and verify the signature in the updater as well as the SHA-256.
 2. Run `tests/ui/run-matrix.ps1` in Windows Sandbox on a Windows 11 client for the apps the Server
    images lack (modern Notepad, Teams, Office, Settings) and at 150 %/mixed DPI.
-3. Persist pinned windows per exe (optional) and a hotkey toggle for the foreground window.
+3. Done in v2.2: Ctrl+Win+T and per-app "Always Pin". Possible follow-ups: a configurable
+   shortcut; rules by window title as well as exe.
 4. A setting to turn automatic updates off (and a beta channel), if ever wanted.
 5. Placement when an app's own title-bar buttons leave no empty cell within 5 cells of minimize
    (the pin then covers the nearest one), and for apps whose hit-testing doesn't distinguish
    buttons from empty title bar.
-6. Arm64 build and a MSIX/winget package.
+6. Done in v2.2: native ARM64. Still open: a winget manifest (needs a PR to
+   microsoft/winget-pkgs) and code signing.
 
 ## 9. Environment notes (author's machine)
 

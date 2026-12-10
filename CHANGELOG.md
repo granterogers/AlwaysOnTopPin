@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.2.0
+
+- **Keyboard shortcut:** <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>T</kbd> pins or unpins the active
+  window, including windows that get no pin (full-screen, borderless). On Windows 11, where
+  Windows reserves the Win+T combinations, WinPin takes the shortcut with a keyboard hook, as
+  PowerToys does. It can be turned off in the tray menu.
+- **Always pin an app:** right-click a pin for a menu with **Pin on Top/Unpin** and
+  **Always Pin *app*.exe**. An always-pinned app's windows are pinned as they open (a click
+  still unpins one). The list is in the tray menu under **Always on Top Apps** (click an app
+  to remove it) and is kept in `HKCU\Software\WinPin`.
+- **Native ARM64 build:** releases now include `WinPin-arm64.exe`. The installer picks it on
+  ARM64 PCs (Snapdragon laptops and others), and it updates itself with ARM64 builds.
+- **Obsidian:** the pin now sits right beside Obsidian's minimize button. It used to be a
+  button's width too far left, because Obsidian draws its buttons as page content that only
+  its hit-testing reveals.
+- Tested against 17 popular apps on every change (Teams, ChatGPT, ChatGPT Classic, Slack,
+  Discord, Zoom, Notion, Obsidian, Telegram, Signal, Figma, VLC, Notepad++, WhatsApp, Outlook,
+  Microsoft To Do, Calculator).
+
 ## v2.1.2
 
 - **Microsoft Teams (new Teams):** the pin now sits beside Teams' own minimize button, at the
