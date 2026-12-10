@@ -1,6 +1,8 @@
 #include "Trace.h"
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cwchar>
 
 namespace trace {
 
