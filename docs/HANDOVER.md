@@ -87,7 +87,10 @@ abandoned, a fresh worker takes the queue and that window is skipped for 3 s (do
 it sticks again, up to 30 s). Revalidations
 are spread (10 s + per-window jitter up to 5 s). A lookup that finds nothing where an earlier one
 found the buttons for the same size/DPI/state keeps the earlier answer and retries (500 ms, 3 times)
-before using the estimate; one that finds nothing while the window moved is simply re-run. Title-bar colour (for ink) is read for all pins
+before using the estimate; one that finds nothing while the window moved is simply re-run. The
+worker reads the frame itself right before and after each lookup (UIA answers in live screen
+coordinates) and discards the answer if the window moved in between; a stale queued frame once
+left a pin a cell off. Title-bar colour (for ink) is read for all pins
 at once with one `BitBlt` per screen band, at most every 5 s per pin or 150 ms after activation
 changes. Every 2 s a sweep drops destroyed windows and picks up eligible windows a hook missed.
 Clicking a pin on a background window activates it first (needed for `HWND_TOPMOST`, below).

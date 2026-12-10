@@ -7,6 +7,9 @@
   - no `winpin.exclude.txt` until you open it from the tray menu (**Edit Exclusion List...**).
   - Files older versions left behind (the update log, an exclusion list with no entries) are
     removed when WinPin starts. An exclusion list you have added entries to is kept.
+- A caption-button lookup that raced a window move (the window moved while it was being
+  measured) is now discarded and repeated; before, it could leave that window's pin one cell
+  off until the next lookup.
 
 ## v2.1.0
 

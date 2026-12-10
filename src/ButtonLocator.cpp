@@ -300,6 +300,9 @@ struct Result {
     RECT minRect{};
     LONG shift = 0;
     double tookMs = 0;
+    // The window moved or resized while it was being looked up: the answer (live screen
+    // coordinates) can't be related to the frame, so it is thrown away and asked again.
+    bool moved = false;
 };
 
 // UI Automation plus hit-testing; one per thread that does lookups.
@@ -365,6 +368,10 @@ struct Finder {
         QueryPerformanceCounter(&t0);
         r.responsive = Responsive(q.target);
         if (r.responsive) {
+            // The frame as it is now, not when the lookup was queued: UI Automation and
+            // hit-testing answer in live screen coordinates.
+            RECT before = VisibleFrame(q.target);
+            if (before.right > before.left && before.bottom > before.top) r.query.frame = before;
             bool reportsButtons = false;
             std::vector<RECT> controls;
             r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, controls);
@@ -372,6 +379,8 @@ struct Finder {
                 RECT cell{2 * r.minRect.left - r.minRect.right, r.minRect.top, r.minRect.left, r.minRect.bottom};
                 r.shift = ShiftOffAppControls(q.target, cell, q.dpi, controls);
             }
+            RECT after = VisibleFrame(q.target);
+            r.moved = !EqualRect(&before, &after);
         }
         QueryPerformanceCounter(&t1);
         QueryPerformanceFrequency(&f);
@@ -848,10 +857,21 @@ HWND ButtonLocator::OnResult(LPARAM lParam) {
     if (!IsWindow(q.target)) return nullptr;
 
     WP_TRACE(L"locate %p: %s frame [%ld,%ld %ldx%ld] dpi %u zoomed %d min [%ld,%ld %ldx%ld] shift %ld took %.1f ms",
-             q.target, r->found ? L"found" : (r->responsive ? L"not found, estimated" : L"app busy"), q.frame.left,
+             q.target, r->moved ? L"window moved meanwhile, discarded" : r->found ? L"found" : (r->responsive ? L"not found, estimated" : L"app busy"),
+             q.frame.left,
              q.frame.top, q.frame.right - q.frame.left, q.frame.bottom - q.frame.top, q.dpi, q.zoomed ? 1 : 0,
              r->minRect.left, r->minRect.top, r->minRect.right - r->minRect.left, r->minRect.bottom - r->minRect.top,
              r->shift, r->tookMs);
+
+    if (r->moved) {
+        // Measured against a frame that changed under it: look again shortly instead.
+        auto c = m_cache.find(q.target);
+        if (c != m_cache.end()) {
+            c->second.queriedAt = 0;
+            c->second.retryAt = GetTickCount64() + kResizeRequeryMs;
+        }
+        return q.target;
+    }
 
     // The answer describes the window as it was when asked. If it has been resized, moved to
     // another DPI or maximized since, store it anyway (closer than an estimate) but look again.
