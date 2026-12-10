@@ -1,0 +1,57 @@
+name: Teams repro
+
+# Runs WinPin next to new Microsoft Teams on a throwaway VM and records what WinPin's locator
+# sees in Teams' custom title bar. On demand and on pushes to work branches only.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+    paths: ['src/**', 'tests/teams/**', 'tests/ui/Harness.cs', '.github/workflows/teams.yml']
+
+jobs:
+  teams:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (scripts\build.bat)
+        shell: cmd
+        run: scripts\build.bat
+
+      - name: Build diagnostics probe
+        shell: pwsh
+        run: |
+          cmake -S . -B build-probe -A x64 -DWINPIN_BUILD_PROBE=ON
+          cmake --build build-probe --config Release --target WinPinProbe
+
+      - name: Install new Teams
+        shell: powershell
+        continue-on-error: true
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force teams-dl | Out-Null
+          try {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2196106' -OutFile teams-dl\MSTeams-x64.msix -UseBasicParsing
+            Add-AppxPackage -Path teams-dl\MSTeams-x64.msix -ErrorAction Stop
+          } catch {
+            Write-Host "MSIX install failed: $_"
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2243204&clcid=0x409' -OutFile teams-dl\teamsbootstrapper.exe -UseBasicParsing
+            & teams-dl\teamsbootstrapper.exe -p
+          }
+          Get-AppxPackage -Name MSTeams | Format-List Name, Version, PackageFullName
+
+      - name: Run Teams repro
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\teams\run-teams.ps1 -Exe build\WinPin.exe -Out teams-out -ScaleStep 1 -Probe build-probe\Release\WinPinProbe.exe
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: teams-${{ matrix.os }}
+          path: teams-out
