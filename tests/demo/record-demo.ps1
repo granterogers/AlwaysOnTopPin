@@ -3,7 +3,7 @@
 #
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\demo\record-demo.ps1 -Exe build\WinPin.exe -Out demo-out
 #
-# Output: frames\f*.png + frames.csv (cursor per frame; drawn in afterwards), and stills.
+# Output: frames-light|dark\f*.png + frames-*.csv (cursor per frame; drawn in afterwards), and stills.
 param(
     [Parameter(Mandatory)] [string]$Exe,
     [Parameter(Mandatory)] [string]$Out,
@@ -80,10 +80,9 @@ function SetTheme($dark) {
 SetTheme $false
 
 # ------------------------------------------------------------------ apps
-$page = "$tmp\article.html"
-Copy-Item "$here\article.html" $page
-$notes = "$tmp\Meeting notes.txt"
-Set-Content $notes -Encoding UTF8 -Value @"
+Copy-Item "$here\article.html", "$here\notes.html" $tmp
+$notesTxt = "$tmp\Meeting notes.txt"
+Set-Content $notesTxt -Encoding UTF8 -Value @"
 Weekly sync
 
 - Ship the onboarding flow by Friday
@@ -99,75 +98,84 @@ Questions
 $winpin = Start-Process -FilePath $Exe -PassThru
 Start-Sleep 2
 $edgeExe = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-Start-Process $edgeExe -ArgumentList @('--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window',
-    '--disable-features=msEdgeSidebarV2,msHubApps,msUndersideButton,EdgeCollections,msEdgeWelcomePage',
-    "--user-data-dir=$tmp\edge", $page) | Out-Null
-$edge = [H]::WaitFind('msedge', 'Field notes', $null, 60000)
-Start-Process notepad.exe -ArgumentList "`"$notes`"" | Out-Null
-$np = [H]::WaitFind('notepad', 'Meeting notes', $null, 20000)
-Log "edge=$edge notepad=$np"
-if ($edge -eq [IntPtr]::Zero -or $np -eq [IntPtr]::Zero) { Log "Windows:`n$([H]::ListTopLevel())" }
+function EdgeApp($file, $titleRegex) {
+    # App mode: a plain window with no tabs or address bar.
+    Start-Process $edgeExe -ArgumentList @('--no-first-run', '--no-default-browser-check', '--disable-sync',
+        "--user-data-dir=$tmp\edge", "--app=file:///$($file.Replace('\', '/'))") | Out-Null
+    return [H]::WaitFind('msedge', $titleRegex, $null, 60000)
+}
 
 # Physical pixels at 125 %.
 $cropX = 100; $cropY = 30; $cropW = 1680; $cropH = 940
-function Stage() {
-    [H]::Place($edge, 150, 80, 1180, 820); [H]::Activate($edge); Start-Sleep -Milliseconds 600
-    [H]::Place($np, 1060, 360, 660, 480); [H]::Activate($np); Start-Sleep 2
+function Center($r) { return @([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2)) }
+
+function Stage($big, $small) {
+    [H]::Place($big, 150, 80, 1180, 820); [H]::Activate($big); Start-Sleep -Milliseconds 600
+    [H]::Place($small, 1060, 360, 660, 480); [H]::Activate($small); Start-Sleep 2
     [H]::MoveMouse(1500, 960); Start-Sleep 3
 }
-Stage
 
-function Center($r) { return @([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2)) }
-$pin = [H]::PinFor($np); Log "notepad pin $pin"
-$pc = Center $pin
+function Record($tag, $big, $small) {
+    Stage $big $small
+    $pin = [H]::PinFor($small); Log "$tag pin $pin"
+    $pc = Center $pin
+    [Rec]::Start($cropX, $cropY, $cropW, $cropH, 40, "$Out\frames-$tag")
+    Start-Sleep -Milliseconds 900
+    [Rec]::Glide($pc[0] - 6, $pc[1] + 4, 1100); Start-Sleep -Milliseconds 700           # hover the pin
+    [Rec]::Click(); Start-Sleep -Milliseconds 900                                       # pin it
+    Log "$tag topmost after click: $([H]::IsTopmost($small))"
+    [Rec]::Glide(560, 520, 1000); Start-Sleep -Milliseconds 250
+    [Rec]::Click(); Start-Sleep -Milliseconds 500                                       # click the big window: the pinned one stays on top
+    [Rec]::Wheel(4, 140); Start-Sleep -Milliseconds 600
+    $ef = [H]::Frame($big)
+    [Rec]::Glide($ef.Left + 420, $ef.Top + 20, 900); Start-Sleep -Milliseconds 200
+    [Rec]::Drag(140, 40, 900); Start-Sleep -Milliseconds 700                            # move it underneath
+    $pin = [H]::PinFor($small); $pc = Center $pin
+    [Rec]::Glide($pc[0] - 6, $pc[1] + 4, 1000); Start-Sleep -Milliseconds 500
+    [Rec]::Click(); Start-Sleep -Milliseconds 900                                       # unpin
+    Log "$tag topmost after second click: $([H]::IsTopmost($small))"
+    [Rec]::Glide(600, 600, 900); Start-Sleep -Milliseconds 250
+    [Rec]::Click(); Start-Sleep -Milliseconds 1200                                      # the big window covers it again
+    [Rec]::Wheel(-4, 140); Start-Sleep -Milliseconds 400
+    [Rec]::Glide(1500, 960, 900); Start-Sleep -Milliseconds 600
+    [Rec]::Stop("$Out\frames-$tag.csv")
+    Log "$tag frames: $((Get-ChildItem "$Out\frames-$tag").Count)"
+}
 
-# ------------------------------------------------------------------ the recording
-[Rec]::Start($cropX, $cropY, $cropW, $cropH, 40, "$Out\frames")
-Start-Sleep -Milliseconds 900
-[Rec]::Glide($pc[0] - 6, $pc[1] + 4, 1100); Start-Sleep -Milliseconds 700           # hover the pin
-[Rec]::Click(); Start-Sleep -Milliseconds 900                                       # pin Notepad
-Log "notepad topmost after click: $([H]::IsTopmost($np))"
-[Rec]::Glide(560, 520, 1000); Start-Sleep -Milliseconds 250
-[Rec]::Click(); Start-Sleep -Milliseconds 500                                       # click into Edge: Notepad stays on top
-[Rec]::Wheel(4, 140); Start-Sleep -Milliseconds 600
-$ef = [H]::Frame($edge)
-[Rec]::Glide($ef.Left + 420, $ef.Top + 22, 900); Start-Sleep -Milliseconds 200
-[Rec]::Drag(140, 40, 900); Start-Sleep -Milliseconds 700                            # move Edge underneath
-$pin = [H]::PinFor($np); $pc = Center $pin
-[Rec]::Glide($pc[0] - 6, $pc[1] + 4, 1000); Start-Sleep -Milliseconds 500
-[Rec]::Click(); Start-Sleep -Milliseconds 900                                       # unpin
-Log "notepad topmost after second click: $([H]::IsTopmost($np))"
-[Rec]::Glide(600, 600, 900); Start-Sleep -Milliseconds 250
-[Rec]::Click(); Start-Sleep -Milliseconds 1200                                      # Edge covers Notepad again
-[Rec]::Wheel(-4, 140); Start-Sleep -Milliseconds 400
-[Rec]::Glide(1500, 960, 900); Start-Sleep -Milliseconds 600
-[Rec]::Stop("$Out\frames.csv")
-Log "frames: $((Get-ChildItem "$Out\frames").Count)"
-
-# ------------------------------------------------------------------ stills
-function Stills($tag) {
-    Stage
-    [H]::Activate($np); Start-Sleep 1
-    $pin = [H]::PinFor($np); $pc = Center $pin
+function Stills($tag, $big, $small) {
+    Stage $big $small
+    $pin = [H]::PinFor($small); $pc = Center $pin
     [H]::Click($pc[0], $pc[1]); Start-Sleep 1
     [H]::Click(560, 520); Start-Sleep 1
     [H]::MoveMouse(1500, 960); Start-Sleep 2
     [Rec]::Still($cropX, $cropY, $cropW, $cropH, "$Out\still-$tag.png")
-    $f = [H]::Frame($np); $pin = [H]::PinFor($np)
-    [Rec]::Still($f.Right - 420, $f.Top - 10, 430, 90, "$Out\titlebar-$tag-pinned.png")
-    [H]::MoveMouse($pc[0], $pc[1]); Start-Sleep 1
-    [Rec]::Still($f.Right - 420, $f.Top - 10, 430, 90, "$Out\titlebar-$tag-pinned-hover.png")
+    $f = [H]::Frame($small)
+    $shot = { param($name) [Rec]::Still($f.Right - 420, $f.Top - 10, 430, 90, "$Out\titlebar-$tag-$name.png") }
+    & $shot 'pinned'
+    [H]::MoveMouse($pc[0], $pc[1]); Start-Sleep 2; & $shot 'pinned-hover'
     [H]::Click($pc[0], $pc[1]); Start-Sleep 1
-    [H]::MoveMouse(1500, 960); Start-Sleep 1
-    [Rec]::Still($f.Right - 420, $f.Top - 10, 430, 90, "$Out\titlebar-$tag-unpinned.png")
-    [H]::MoveMouse($pc[0], $pc[1]); Start-Sleep 1
-    [Rec]::Still($f.Right - 420, $f.Top - 10, 430, 90, "$Out\titlebar-$tag-hover.png")
+    [H]::MoveMouse(1500, 960); Start-Sleep 1; & $shot 'unpinned'
+    [H]::MoveMouse($pc[0], $pc[1]); Start-Sleep 2; & $shot 'hover'
     [H]::MoveMouse(1500, 960); Start-Sleep 1
 }
-Stills 'light'
+
+# Light: the browser and classic Notepad.
+$edge = EdgeApp "$tmp\article.html" 'Field notes'
+Start-Process notepad.exe -ArgumentList "`"$notesTxt`"" | Out-Null
+$np = [H]::WaitFind('notepad', 'Meeting notes', $null, 20000)
+Log "edge=$edge notepad=$np"
+if ($edge -eq [IntPtr]::Zero -or $np -eq [IntPtr]::Zero) { Log "Windows:`n$([H]::ListTopLevel())" }
+Record 'light' $edge $np
+Stills 'light' $edge $np
+
+# Dark: classic Notepad has no dark mode, so the small window is a notes page instead.
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 SetTheme $true
 Start-Sleep 3
-Stills 'dark'
+$notesWin = EdgeApp "$tmp\notes.html" 'Meeting notes'
+Log "notes=$notesWin"
+Record 'dark' $edge $notesWin
+Stills 'dark' $edge $notesWin
 
 # The glyphs WinPin draws, for artwork.
 foreach ($f in @(@{ N = 'Segoe Fluent Icons'; T = 'fluent' }, @{ N = 'Segoe MDL2 Assets'; T = 'mdl2' })) {

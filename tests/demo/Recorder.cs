@@ -20,6 +20,7 @@ public static class Rec {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
 
     static Thread grabber;
     static Thread[] encoders;
@@ -41,6 +42,8 @@ public static class Rec {
             encoders[i].Start();
         }
         grabber = new Thread(() => {
+            // New threads start DPI-unaware: cursor positions would come back scaled.
+            SetThreadDpiAwarenessContext(new IntPtr(-4));
             var sw = Stopwatch.StartNew(); int n = 0; long next = 0;
             while (running) {
                 long now = sw.ElapsedMilliseconds;
