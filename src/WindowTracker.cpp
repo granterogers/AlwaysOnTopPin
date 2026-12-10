@@ -540,6 +540,13 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
     // changed it since (the app itself, another tool), and toggling from a stale state would
     // re-apply the state the window already has, so the click would seem to do nothing.
     bool wasPinned = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+
+    // Like the native caption buttons, a click on the pin activates its window. Windows also
+    // ignores making a background app's window topmost (SetWindowPos needs the owning process
+    // to have foreground rights), and WinPin, having just received the click, may hand them over.
+    if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd)) {
+        WP_TRACE(L"toggle %p: could not activate it", hwnd);
+    }
     ToggleResult result = TopmostToggle::Toggle(hwnd, wasPinned);
     WP_TRACE(L"toggle %p '%s': was pinned %d, result %d, topmost now %d", hwnd, TitleForTrace(hwnd).c_str(),
              wasPinned ? 1 : 0, static_cast<int>(result), (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) ? 1 : 0);

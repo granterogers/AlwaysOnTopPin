@@ -17,6 +17,16 @@ UINT GetDpiForWindowSafe(HWND hwnd) {
         }
     }
     UINT value = GetDpiForWindow(hwnd);
+    // A per-monitor (v2) window normally has its monitor's DPI. After a display scale change
+    // some keep reporting the old DPI although Windows draws their frame and caption buttons at
+    // the new one (seen with WinForms tool windows); the monitor's DPI is the one on screen.
+    if (ctx && AreDpiAwarenessContextsEqual(ctx, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        UINT dpiX = 0, dpiY = 0;
+        if (mon && SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX && dpiX != value) {
+            return dpiX;
+        }
+    }
     return value ? value : 96;
 }
 

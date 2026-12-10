@@ -83,6 +83,19 @@ public static class S {
     public static List<IntPtr> ZOrder() {
         var list = new List<IntPtr>(); EnumWindows((h, l) => { list.Add(h); return true; }, IntPtr.Zero); return list;
     }
+    // Is the point covered by another visible window stacked above h (WinPin's own pins and
+    // borders aside)? Such a window, e.g. a pinned one, hides h's pin from the user too.
+    public static bool CoveredByOther(IntPtr h, int x, int y) {
+        foreach (var w in ZOrder()) {
+            if (w == h) return false;
+            if (!IsWindowVisible(w) || Cloaked(w)) continue;
+            string cls = ClassOf(w);
+            if (cls == "WinPinOverlayWnd" || cls == "WinPinBorderWnd") continue;
+            RECT f = Frame(w);
+            if (x >= f.Left && x < f.Right && y >= f.Top && y < f.Bottom) return true;
+        }
+        return false;
+    }
     public static List<IntPtr> Visible(string cls) {
         var r = new List<IntPtr>();
         foreach (var h in ZOrder()) if (IsWindowVisible(h) && ClassOf(h) == cls) { var rc = Rect(h); if (rc.W > 1 && rc.H > 1) r.Add(h); }
@@ -109,6 +122,9 @@ public static class S {
     // Foreground activation from a background process, without the harness's settle delay.
     public static void ActivateFast(IntPtr h) {
         if (IsIconic(h)) ShowWindow(h, 9);
+        // Already in front: no ALT tap, which would put the window itself into keyboard-menu
+        // mode, and its next mouse click would only end that mode.
+        if (GetForegroundWindow() == h) return;
         keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
         uint pid; uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
         uint me = GetCurrentThreadId();

@@ -85,9 +85,7 @@ function TogglePin($h) {
     if ($null -eq $r) { Start-Sleep -Milliseconds 800; $r = PinRect $h }
     if ($null -eq $r) { return 'missed' }
     $c = Center $r
-    $pt = New-Object H+POINT; $pt.X = $c.X; $pt.Y = $c.Y
-    $root = [H]::GetAncestor([H]::WindowFromPoint($pt), 2)
-    if ($root -ne [S]::PinOf($h) -and $root -ne $h) { return 'covered' }
+    if ([S]::CoveredByOther($h, $c.X, $c.Y)) { return 'covered' }
     $before = [S]::IsTopmost($h)
     [S]::Clicks($c.X, $c.Y, 1, 0); Start-Sleep -Milliseconds 250
     if ([S]::IsTopmost($h) -ne $before) { return 'ok' }
@@ -285,11 +283,14 @@ UnpinAll
 $h = (Grid)[0]
 [S]::ActivateFast($h); Start-Sleep -Milliseconds 400
 $r = PinRect $h; $cc = Center $r
-foreach ($t in @(@{ n = 41; gap = 25; want = $true }, @{ n = 40; gap = 25; want = $false }, @{ n = 2; gap = 60; want = $false }, @{ n = 1; gap = 0; want = $true }, @{ n = 1; gap = 0; want = $false })) {
+# Every click must count: an odd number of clicks flips the state, an even number keeps it.
+$want = [S]::IsTopmost($h)
+foreach ($t in @(@{ n = 41; gap = 25 }, @{ n = 40; gap = 25 }, @{ n = 2; gap = 60 }, @{ n = 1; gap = 0 }, @{ n = 1; gap = 0 })) {
     [S]::Clicks($cc.X, $cc.Y, $t.n, $t.gap); Start-Sleep -Milliseconds 700
+    if ($t.n % 2 -eq 1) { $want = -not $want }
     $top = [S]::IsTopmost($h); $borders = [S]::CountVisible('WinPinBorderWnd')
-    $line = "$($t.n) clicks $($t.gap) ms apart -> pinned=$top (expected $($t.want)), borders=$borders"
-    if ($top -ne $t.want -or $borders -ne [int]$t.want) { Fail $line } else { Info $line }
+    $line = "$($t.n) clicks $($t.gap) ms apart -> pinned=$top (expected $want), borders=$borders"
+    if ($top -ne $want -or $borders -ne [int]$want) { Fail $line } else { Info $line }
 }
 [H]::MoveMouse(5, $screen.Height - 5)
 $c = Check 'placement' 'WPS g' 10

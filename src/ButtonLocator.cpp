@@ -211,6 +211,31 @@ int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vect
     return 0;
 }
 
+// The caption button that overlaps 'around' most according to the window itself
+// (WM_GETTITLEBARINFOEX: minimize, maximize, help, close), or false if none / no answer.
+bool TitleBarInfoButton(HWND target, const RECT& around, RECT& out) {
+    TITLEBARINFOEX tbi{};
+    tbi.cbSize = sizeof(tbi);
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(target, WM_GETTITLEBARINFOEX, 0, reinterpret_cast<LPARAM>(&tbi), SMTO_ABORTIFHUNG, 100,
+                             &result)) {
+        return false;
+    }
+    LONG bestArea = 0;
+    for (int i = 2; i <= 5; ++i) {
+        if (tbi.rgstate[i] & (STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN | STATE_SYSTEM_UNAVAILABLE)) continue;
+        const RECT& r = tbi.rgrect[i];
+        RECT overlap;
+        if (r.right <= r.left || r.bottom <= r.top || !IntersectRect(&overlap, &r, &around)) continue;
+        LONG area = (overlap.right - overlap.left) * (overlap.bottom - overlap.top);
+        if (area > bestArea) {
+            bestArea = area;
+            out = r;
+        }
+    }
+    return bestArea > 0;
+}
+
 RECT VisibleFrame(HWND target) {
     RECT frame{};
     if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
@@ -538,6 +563,17 @@ bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, 
             if (trace) *trace += L"hit-test overrides uia (minimize)\n";
             controls.clear(); // UIA's bounds for this window can't be trusted
             outMin = hit;
+            return true;
+        }
+        // A window whose reported DPI is stale (see dpi::GetDpiForWindowSafe) gets caption
+        // buttons from UIA measured at that stale DPI; the window's own title-bar info has the
+        // ones actually drawn. Only then, and only when the two differ in size, use the latter.
+        RECT tb{};
+        if (GetDpiForWindow(target) != dpi && TitleBarInfoButton(target, uiaRect, tb) &&
+            (std::abs((tb.right - tb.left) - (uiaRect.right - uiaRect.left)) > 2 ||
+             std::abs((tb.bottom - tb.top) - (uiaRect.bottom - uiaRect.top)) > 2)) {
+            if (trace) *trace += L"title-bar info overrides uia (stale window DPI)\n";
+            outMin = tb;
             return true;
         }
         // Hit-testing agrees roughly, finds no minimize (close-only window: UIA picked close),
