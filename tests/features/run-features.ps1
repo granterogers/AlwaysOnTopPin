@@ -1,5 +1,5 @@
-# Feature test of WinPin's keyboard shortcut and "always pin this app" rule, on a throwaway
-# Windows VM. Windows PowerShell 5.1:
+# Feature test of WinPin's keyboard shortcut (Ctrl+Win+T) and of right-clicks on a pin (which
+# must do nothing), on a throwaway Windows VM. Windows PowerShell 5.1:
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\features\run-features.ps1 -Exe build\WinPin.exe -Out features-out
 # Writes log.txt, results.json and screenshots to -Out; exits 1 if any check fails.
 param(
@@ -31,8 +31,8 @@ function Check($name, [bool]$ok, $detail = '') {
 }
 function Shot($name) { [H]::Shot(0, 0, $screen.Width, $screen.Height, "$Out\$name.png", 1) }
 
-# A tiny WinForms app with its own executable name, so the "always pin" rule has an app of
-# its own to match (every test window of the UI harness is powershell.exe).
+# A tiny WinForms app with its own executable name, so the test windows are easy to tell from
+# the runner's other windows (every test window of the UI harness is powershell.exe).
 $tmp = Join-Path $env:TEMP 'winpin-features'; New-Item -ItemType Directory -Force $tmp | Out-Null
 $pinme = "$tmp\pinme.exe"
 if (-not (Test-Path $pinme)) {
@@ -74,28 +74,15 @@ function WaitTopmost($h, [bool]$want, $ms = 3000) {
     return [H]::IsTopmost($h) -eq $want
 }
 function Menu-Visible() { return @([H]::WindowsOfClass('#32768') | Where-Object { [H]::IsWindowVisible($_) }).Count -gt 0 }
-# Right-clicks the pin of $h and picks the $index-th item of its menu (1 = pin/unpin,
-# 2 = always pin this app) with the keyboard.
-function Pin-Menu($h, $index, $shotName) {
+# Right-clicks the pin of $h; returns false if it has no pin.
+function Right-Click-Pin($h) {
     $p = WaitPin $h
     if ($p.Right -le 0) { return $false }
     $x = [int](($p.Left + $p.Right) / 2); $y = [int](($p.Top + $p.Bottom) / 2)
     [H]::MoveMouse($x, $y); Start-Sleep -Milliseconds 200
     [H]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [H]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (Menu-Visible) -and $sw.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 100 }
-    $shown = Menu-Visible
-    Start-Sleep -Milliseconds 300
-    if ($shotName) { Shot $shotName }
-    if (-not $shown) { return $false }
-    for ($i = 0; $i -lt $index; $i++) { [H]::Key(0x28); Start-Sleep -Milliseconds 120 }
-    [H]::Key(0x0D)
-    Start-Sleep -Milliseconds 800
+    Start-Sleep -Milliseconds 1200
     return $true
-}
-function Rule-Value() {
-    $v = (Get-ItemProperty 'HKCU:\Software\WinPin' -Name AlwaysOnTopApps -ErrorAction SilentlyContinue).AlwaysOnTopApps
-    return @($v) -join ','
 }
 function Start-WinPin() {
     $p = Start-Process -FilePath $Exe -PassThru
@@ -157,45 +144,37 @@ if ($b -ne [IntPtr]::Zero) {
     Stop-Process -Id ([H]::PidOf($b)) -Force -ErrorAction SilentlyContinue
 }
 
-# ---------------------------------------------------------------- pin menu: pin/unpin
+# ---------------------------------------------------------------- right-click does nothing
+# A right-click on a pin opens no menu and leaves the window as it was, pinned or not.
 [H]::Activate($a); Start-Sleep 1
-Check 'menu: "Pin on Top" opens and is picked' (Pin-Menu $a 1 '02-pin-menu')
-Check 'menu: "Pin on Top" pins the window' (WaitTopmost $a $true)
-Check 'menu: "Unpin" opens and is picked' (Pin-Menu $a 1 $null)
-Check 'menu: "Unpin" unpins the window' (WaitTopmost $a $false)
-
-# ---------------------------------------------------------------- always pin this app
-Check 'rule: "Always Pin pinme.exe" opens and is picked' (Pin-Menu $a 2 $null)
-Check 'rule: stored in the registry' ((Rule-Value) -match '^pinme\.exe$') "AlwaysOnTopApps=$(Rule-Value)"
-Check 'rule: the open window is pinned' (WaitTopmost $a $true)
-$c = Start-PinMe 'WinPin rule new window' 520
-Check 'rule: a new window of the app is pinned' (WaitTopmost $c $true 5000) "topmost=$([H]::IsTopmost($c))"
-Shot '03-rule-new-window'
-Check 'rule: its pin shows pinned' ((WaitPin $c).Right -gt 0)
-
-# Unpinning a window of an always-pinned app sticks: the rule pins a window once, when it opens.
-[H]::Activate($c); Start-Sleep 1
-$p = WaitPin $c
+Check 'right-click: on an unpinned window''s pin' (Right-Click-Pin $a)
+Shot '02-right-click'
+Check 'right-click: opens no menu' (-not (Menu-Visible))
+Check 'right-click: leaves the window unpinned' (-not [H]::IsTopmost($a))
+Check 'right-click: pin still shown' ((WaitPin $a).Right -gt 0)
+Hotkey
+Check 'right-click: (pinned with Ctrl+Win+T)' (WaitTopmost $a $true)
+Check 'right-click: on a pinned window''s pin' (Right-Click-Pin $a)
+Check 'right-click: opens no menu when pinned' (-not (Menu-Visible))
+Check 'right-click: leaves the window pinned' ([H]::IsTopmost($a))
+# A left click still works afterwards.
+$p = WaitPin $a
 [H]::Click([int](($p.Left + $p.Right) / 2), [int](($p.Top + $p.Bottom) / 2)); Start-Sleep 1
 [H]::MoveMouse(10, $screen.Height - 300)
-Check 'rule: a click still unpins a window of the app' (WaitTopmost $c $false)
-Start-Sleep 5 # past a couple of resyncs and a sweep
-Check 'rule: ...and it stays unpinned' (-not [H]::IsTopmost($c))
+Check 'right-click: a left click then still unpins' (WaitTopmost $a $false)
 
-# The rule survives a restart.
+# ---------------------------------------------------------------- settings left by v2.2.0
+# The v2.2.0 "Always Pin" list is removed at start-up and no longer pins anything.
 Get-Process pinme -ErrorAction SilentlyContinue | Stop-Process -Force
 Stop-WinPin
+New-Item 'HKCU:\Software\WinPin' -Force | Out-Null
+New-ItemProperty 'HKCU:\Software\WinPin' -Name AlwaysOnTopApps -PropertyType MultiString -Value @('pinme.exe') -Force | Out-Null
 $winpin = Start-WinPin
-$d = Start-PinMe 'WinPin rule after restart' 40
-Check 'rule: kept across a WinPin restart' (WaitTopmost $d $true 5000) "topmost=$([H]::IsTopmost($d))"
-
-# Turning the rule off (the menu item is checked now) stops new windows being pinned.
-[H]::Activate($d); Start-Sleep 1
-Check 'rule: "Always Pin" picked again to turn it off' (Pin-Menu $d 2 '04-rule-menu-checked')
-Check 'rule: removed from the registry' ((Rule-Value) -eq '') "AlwaysOnTopApps=$(Rule-Value)"
-$e = Start-PinMe 'WinPin rule off' 520
+$legacy = (Get-ItemProperty 'HKCU:\Software\WinPin' -Name AlwaysOnTopApps -ErrorAction SilentlyContinue).AlwaysOnTopApps
+Check 'legacy list: removed at start-up' ($null -eq $legacy) "AlwaysOnTopApps=$(@($legacy) -join ',')"
+$e = Start-PinMe 'WinPin new window' 520
 Start-Sleep 3
-Check 'rule: off, a new window is not pinned' (-not [H]::IsTopmost($e))
+Check 'legacy list: a new window is not pinned' (-not [H]::IsTopmost($e))
 
 # ---------------------------------------------------------------- shortcut off
 Set-ItemProperty 'HKCU:\Software\WinPin' -Name Hotkey -Value 0 -Type DWord

@@ -120,18 +120,11 @@ older apps Windows scales for you.
 </td>
 </tr>
 <tr>
-<td valign="top">
+<td colspan="2" valign="top">
 
 **⌨️ Keyboard shortcut**<br>
 <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>T</kbd> pins or unpins whatever window you're in, even one
 without a pin (full-screen or borderless).
-
-</td>
-<td valign="top">
-
-**📍 Always pin an app**<br>
-Right-click a pin and choose **Always Pin** to have every window of that app open on top,
-from now on.
 
 </td>
 </tr>
@@ -160,23 +153,16 @@ from now on.
 ## Using WinPin
 
 Click a window's pin to keep it on top; click it again to unpin. Or press
-<kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>T</kbd> to pin or unpin the window you're in.
+<kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>T</kbd> to pin or unpin the window you're in. Right-clicking
+a pin does nothing.
 
-**Right-click a pin** for its own menu:
-
-| Menu item | What it does |
-| --- | --- |
-| **Pin on Top** / **Unpin** | Same as clicking the pin |
-| **Always Pin *app*.exe** | Pins that app's open windows, and every window of it that opens later. Choose it again to stop |
-
-**Right-click the tray icon** for:
+Right-click the tray icon for:
 
 | Menu item | What it does |
 | --- | --- |
 | **Enable/Disable Pin Overlays** | Hides all pins without quitting |
 | **Run at Startup** | Starts WinPin when you sign in |
 | **Keyboard Shortcut (Ctrl+Win+T)** | Turns the shortcut on or off |
-| **Always on Top Apps** | The apps you chose to always pin; click one to take it off the list |
 | **Edit Exclusion List...** | Opens a list of apps that should never get a pin (for example games or video players) |
 | **Reload Exclusions** | Applies changes to that list without restarting |
 | **Check for Updates** | Checks right away instead of waiting for the next 15-minute check |
@@ -249,10 +235,8 @@ Exclusive full-screen games and full-screen video are deliberately left alone.
 
 <br>
 
-A pinned window stays pinned while it's open (and across WinPin updates), but windows get new
-identities when they're reopened. To have an app always open on top, right-click its pin and
-choose **Always Pin**: WinPin then pins each of its windows as it opens (you can still unpin
-one with a click).
+Not across restarts: a pinned window stays pinned while it's open (and across WinPin updates),
+but windows get new identities when they're reopened.
 
 </details>
 
@@ -286,8 +270,8 @@ picks it automatically on an ARM64 PC. It updates itself with ARM64 builds from 
 WinPin uses next to no CPU: it reacts to window events instead of polling, and does its
 caption-button lookups on a background thread. Its only network traffic is the update check
 against GitHub's releases API. It writes nothing to disk except its own updates (and the
-exclusion list, if you create one). Its settings (the shortcut switch and the always-pinned
-apps) live in the registry under `HKCU\Software\WinPin`.
+exclusion list, if you create one). Its one setting (the shortcut switch) lives in the
+registry under `HKCU\Software\WinPin`.
 
 </details>
 
@@ -323,7 +307,7 @@ Remove-Item "$env:LOCALAPPDATA\Programs\WinPin" -Recurse -Force
 - **Elevated targets** need WinPin to run elevated too.
 - **Exclusive full-screen** apps and games are intentionally not decorated.
 - **Pin state is not persisted** across restarts (a window handle from a previous session is
-  meaningless); use **Always Pin** for apps that should always open on top.
+  meaningless); only the exclusion list and the shortcut switch persist.
 - **Icon font dependency**: the glyph comes from *Segoe Fluent Icons* (Windows 11) or *Segoe MDL2
   Assets* (Windows 10), which ship with Windows.
 
@@ -369,7 +353,7 @@ runs on a clean machine.
 | `BorderOverlay` | Click-through layered ring drawn on the window's visible DWM frame when pinned |
 | `PinGlyph` | Pin / pinned glyph from the system icon font, centred on its true ink bounds; shared with the tray icon |
 | `TopmostToggle` | `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)`, distinguishing UIPI failures from others |
-| `TrayIcon`, `Config`, `dpi_utils` | Tray menu; exclusion list, startup toggle and `HKCU\Software\WinPin` settings (shortcut, always-pinned apps); DPI helpers |
+| `TrayIcon`, `Config`, `dpi_utils` | Tray menu; exclusion list, startup toggle and `HKCU\Software\WinPin` (shortcut switch); DPI helpers |
 | `GlobalHotkey` | Ctrl+Win+T via `RegisterHotKey`, or a low-level keyboard hook on its own thread where Windows has reserved the combination |
 | `Updater`, `Json` | Self-update from GitHub Releases (WinHTTP, SHA-256 via CNG, in-place swap and restart); minimal JSON reader |
 
@@ -396,9 +380,9 @@ Setting the environment variable `WINPIN_TRACE` to a file path before starting W
 log what it does (windows tracked, caption-button lookups, pin clicks, display changes) to that
 file; the stress test uses this.
 
-`tests/features/run-features.ps1` (the **Feature test** workflow) presses Ctrl+Win+T,
-right-clicks pins and uses their menu, opens new windows of an always-pinned app and restarts
-WinPin, checking the result each time. `tests/apps/run-app.ps1` (the **App repro** workflow)
+`tests/features/run-features.ps1` (the **Feature test** workflow) presses Ctrl+Win+T
+(also on windows without a pin, and with the shortcut turned off) and checks that
+right-clicking a pin does nothing. `tests/apps/run-app.ps1` (the **App repro** workflow)
 installs 17 popular apps (Teams, ChatGPT, Slack, Discord, Zoom, Notion, Obsidian, Telegram,
 Signal, Figma, VLC, Notepad++, WhatsApp, Outlook, To Do, Calculator...) and checks the pin in
 each. The **ARM64** workflow builds and tests the native ARM64 exe on a Windows 11 ARM64 VM.

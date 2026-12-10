@@ -1,8 +1,8 @@
 name: Feature test
 
-# The keyboard shortcut (Ctrl+Win+T) and the "always pin this app" rule, driven end to end on
-# throwaway Windows VMs: real key presses, a right-click on the pin and its menu, new windows
-# of a ruled app, a restart of WinPin. Uploads a log, results.json and screenshots.
+# The keyboard shortcut (Ctrl+Win+T), driven end to end on throwaway Windows VMs with real key
+# presses, and right-clicks on a pin, which must do nothing. Uploads a log, results.json and
+# screenshots.
 on:
   workflow_dispatch:
   push:
