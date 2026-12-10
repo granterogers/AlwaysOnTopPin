@@ -100,7 +100,7 @@ target_link_options(WinPin PRIVATE /MANIFEST:NO)
 # Diagnostics probe for the UI test matrix (not shipped). Off by default.
 option(WINPIN_BUILD_PROBE "Build WinPinProbe.exe (UI-test diagnostics)" OFF)
 if(WINPIN_BUILD_PROBE)
-    add_executable(WinPinProbe tests/probe/probe.cpp src/ButtonLocator.cpp src/dpi_utils.cpp)
+    add_executable(WinPinProbe tests/probe/probe.cpp src/ButtonLocator.cpp src/dpi_utils.cpp src/Trace.cpp)
     target_include_directories(WinPinProbe PRIVATE src)
     target_link_libraries(WinPinProbe PRIVATE user32 ole32 oleaut32 uuid uiautomationcore dwmapi shcore advapi32)
 endif()
