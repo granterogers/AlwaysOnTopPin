@@ -27,6 +27,18 @@ public:
     void MoveTo(RECT cellRect, UINT dpiValue);
     void Show();
     void Hide();
+    bool IsShown() const { return m_visible; }
+
+    // Forget what was drawn so the next MoveTo repaints, and read the title-bar colour again
+    // (after a display, DPI or theme change, which can also discard layered windows' content).
+    void Invalidate();
+
+    // The glyph's ink follows the title-bar colour under the cell. Reading the screen makes
+    // DWM copy the composed desktop back (about a frame each time), so the tracker reads the
+    // points of all pins in one go and hands each its colour.
+    bool BackgroundDue(ULONGLONG now) const { return m_visible && m_hasPosition && now >= m_backgroundDueAt; }
+    POINT BackgroundPoint() const { return POINT{m_lastRect.left + 1, m_lastRect.top + 1}; }
+    void SetBackground(COLORREF color, ULONGLONG now);
 
     HWND Handle() const { return m_hwnd; }
     HWND TargetWindow() const { return m_target; }
@@ -56,4 +68,9 @@ private:
     // What the last Paint() drew, to skip identical repaints from the resync timer.
     RECT m_paintedRect{0, 0, 0, 0};
     unsigned m_paintedState = ~0u;
+
+    // Whether the title bar under the cell is light (a guess from the window's dark-mode
+    // setting until the first reading), and when to read it again.
+    bool m_lightBackground = true;
+    ULONGLONG m_backgroundDueAt = 0;
 };

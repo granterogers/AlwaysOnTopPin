@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.1.0
+
+Reliability release from a stress test of v2.0 (50-window floods, ~1,400-window churn,
+move/resize/state storms, display and theme changes, a frozen app, an Explorer restart and a
+random-use soak, on Windows 11 and Windows 10).
+
+- **Pin clicks register reliably.** WinPin's main thread no longer stalls (up to a second at
+  a time with many windows open, once for a full minute), so a pin is back on top of its window
+  right after the window is activated and every click is handled at once:
+  - Finding the caption buttons (UI Automation and hit-testing) runs on a background thread,
+    with a quick check first that the app is responding; a lookup that gets stuck is
+    abandoned. The pin uses its last known or estimated position meanwhile.
+  - The title-bar colour under the pins is read for all pins in one screen capture every
+    few seconds instead of once per pin and repaint (each read waits a screen refresh).
+  - Windows that opened together no longer re-check their caption buttons all at once.
+  - After a window comes to the front, its pin is re-stacked above it for a moment, as the
+    window can be raised after the change is announced.
+  - A click toggles from the window's real state, even if something else changed it.
+  - A pin or unpin that Windows reports done but doesn't apply (seen while another app
+    was taking the foreground) is re-applied until it sticks.
+- **Pinning a window in the background works.** Clicking its pin now activates the window,
+  as the native caption buttons do; before, Windows silently ignored making another app's
+  background window topmost.
+- **Windows that open while their app is busy get their pin**, from an estimate at first,
+  corrected once the app answers. A sweep every 2 seconds also picks up windows whose events
+  were missed and removes pins of windows that are gone.
+- **A frozen app no longer stops other windows' pins** from following them.
+- **Pins stay put when a caption-button lookup briefly finds nothing** (for example while the
+  window is being moved): the last position found is kept and the lookup retried, instead of
+  falling back to an estimate.
+- **The tray icon comes back after Explorer restarts.**
+- **Display, scale and theme changes** re-measure every window's caption buttons and
+  repaint every pin. Windows that keep reporting their old DPI after a scale change (seen with
+  WinForms tool windows) get a pin sized to the caption buttons actually drawn.
+
 ## v2.0.0
 
 WinPin now installs with one command and keeps itself up to date, and the pin looks and

@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.0.0 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.1.0 (unreleased, branch `claude/epic-albattani-18zk06`)**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -14,9 +14,11 @@ Repo: <https://github.com/granterogers/AlwaysOnTopPin> · License: MIT · Releas
 ## 2. Layout
 
 ```
-src/main.cpp           entry, window classes, GDI+/COM init, hidden message window, 500 ms timer, tray wiring
+src/main.cpp           entry, window classes, GDI+/COM init, hidden top-level window (gets broadcasts),
+                       500 ms timer, tray wiring, display/theme/TaskbarCreated handling
 src/WindowTracker.*    SetWinEventHook tracking, eligibility, de-dup, reposition/toggle, foreground reclaim
-src/ButtonLocator.*    UIA minimize-button lookup + geometric fallback; computes the pin cell
+src/ButtonLocator.*    UIA minimize-button lookup + geometric fallback, on a background worker
+                       thread; computes the pin cell
 src/PinOverlay.*       per-window layered pin cell: paint, hover, hit-testing, click
 src/BorderOverlay.*    click-through blue ring on the visible DWM frame when pinned
 src/PinGlyph.*         icon-font pin glyph (shared with tray icon)
@@ -28,7 +30,8 @@ src/Updater.*          self-update: GitHub latest-release check (1 min after sta
 src/Json.*             minimal JSON reader for the releases API
 src/version.h.in       -> build/generated/version.h (version from CMakeLists project VERSION)
 src/ZOrder.*           keeps a pin/border directly above its own target window in z-order
-src/dpi_utils.*        effective DPI (monitor DPI for DPI-unaware windows), Scale(), Win11 detect
+src/dpi_utils.*        effective DPI (monitor DPI for DPI-unaware and stale-DPI windows), Scale(), Win11 detect
+src/Trace.*            opt-in diagnostic trace (WINPIN_TRACE=<file>); off and free by default
 app.manifest, winpin.rc  Per-Monitor V2 DPI manifest, embedded via the .rc (linker manifest is off)
 scripts/build.bat      one-command local build (vswhere -> vcvars64 -> CMake/NMake)
 scripts/install.ps1    one-line installer (published as a release asset): irm .../install.ps1 | iex
@@ -36,6 +39,7 @@ scripts/install.ps1    one-line installer (published as a release asset): irm ..
                        ui-matrix.yml / update-test.yml: UI matrix and updater test on work branches
 tests/ui               run-matrix.ps1 (+ Harness.cs, TestWindow.ps1): cross-app UI test, screenshots, report
 tests/update           run-update-test.ps1: end-to-end updater + install test (throwaway VM only)
+tests/stress           run-stress.ps1 (+ Stress.cs, WindowFarm.ps1, Sampler.ps1): stress test, workflow stress.yml
 tests/probe            WinPinProbe.exe (-DWINPIN_BUILD_PROBE=ON): prints what ButtonLocator sees for an HWND
 docs/images            README screenshots
 ```
@@ -71,7 +75,23 @@ controls are ignored when hit-testing had to override UIA's minimize (Firefox: i
 wrong). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
 Firefox / Store apps are shown cloaked and uncloaked later.
 Each pin and border is stacked directly above its target (`ZOrder`), re-asserted on reposition
-and on every foreground change. Pin state follows the window's real `WS_EX_TOPMOST` bit.
+and on every foreground change, then every 40 ms for 1.2 s after it (apps that raise themselves
+late). Pin state follows the window's real `WS_EX_TOPMOST` bit.
+
+Since v2.1 nothing slow runs on the UI thread. `ButtonLocator` queues lookups to one worker
+thread (own COM apartment and UIA client, UIA timeouts 500/1000 ms) and posts results back as
+`WM_WINPIN_LOCATED`; until the first result a new window shows a pin at the geometric estimate.
+Before a lookup the worker pings the window (`WM_NULL`, 50 ms, `SMTO_ABORTIFHUNG`); a busy app
+keeps its last layout and is retried in 1 s. If the worker is stuck on one window for 2.5 s it is
+abandoned, a fresh worker takes the queue and that window is skipped for 3 s (doubling each time
+it sticks again, up to 30 s). Revalidations
+are spread (10 s + per-window jitter up to 5 s). A lookup that finds nothing where an earlier one
+found the buttons for the same size/DPI/state keeps the earlier answer and retries (500 ms, 3 times)
+before using the estimate; one that finds nothing while the window moved is simply re-run. Title-bar colour (for ink) is read for all pins
+at once with one `BitBlt` per screen band, at most every 5 s per pin or 150 ms after activation
+changes. Every 2 s a sweep drops destroyed windows and picks up eligible windows a hook missed.
+Clicking a pin on a background window activates it first (needed for `HWND_TOPMOST`, below).
+Explorer restarts re-add the tray icon; display, DPI, theme and metric changes re-measure all pins.
 
 ## 5. Hard-won gotchas (read before changing overlay/DPI code)
 
@@ -101,7 +121,9 @@ and on every foreground change. Pin state follows the window's real `WS_EX_TOPMO
    nudged down 12 % for perceptual centring. Use `static_cast<wchar_t>(0xE718)`, not literal private-use
    characters (they get stripped from source).
 10. **Ink colour** is chosen by sampling the screen pixel at the cell's top-left (luma > 150 -> dark ink), so
-    it adapts to any app's title-bar colour.
+    it adapts to any app's title-bar colour. Never use `GetPixel` on the screen DC for this: each call
+    waits for DWM (~1 frame, 15-31 ms); with 30 windows that froze the UI thread for >1 s and pin clicks
+    landed on the title bar underneath. Batch with one `BitBlt` (no `CAPTUREBLT`, so pins are excluded).
 11. **Modern Notepad / WinUI custom title bars** were reported to expose only a "Close Tab" button to UIA.
     They now go through the hit-test path (WinUI title bars answer `WM_NCHITTEST` with `HTMINBUTTON`
     for snap layouts). Not verifiable on the CI images (no modern Notepad on Windows Server): check
@@ -124,7 +146,27 @@ and on every foreground change. Pin state follows the window's real `WS_EX_TOPMO
     `Graphics.CopyFromScreen` rejects `CaptureBlt` (use `BitBlt` with `SRCCOPY|CAPTUREBLT`, or layered
     windows are missing from screenshots); `Measure` is an alias of `Measure-Object` and shadows a
     function of that name; GitHub's Windows images leave a runner console (and on Server 2022 a
-    System Properties dialog) on the desktop — the harness minimizes them first.
+    System Properties dialog) on the desktop — the harness minimizes them first. Never "activate"
+    a window with an ALT tap when it is already foreground: that opens its keyboard menu mode and
+    eats the next click (looked like a WinPin miss for a whole stress run).
+17. **Message-only windows (`HWND_MESSAGE`) get no broadcasts** — no `TaskbarCreated`,
+    `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`. The hidden window is a hidden top-level
+    `WS_EX_TOOLWINDOW` popup for this reason (and `TaskbarCreated` is allowed through UIPI).
+18. **`SetWindowPos(HWND_TOPMOST)` is silently ignored** for a window whose process doesn't have
+    foreground rights (it returns TRUE). WinPin has them right after the user's click, so it calls
+    `SetForegroundWindow(target)` first. Always read back `WS_EX_TOPMOST` rather than trusting the call:
+    on Windows 11 even `HWND_NOTOPMOST` occasionally returned TRUE without applying (both times while a
+    newly started Windows Terminal was taking the foreground), so `ToggleWindow` re-applies it every
+    50 ms, up to 6 times.
+19. **`HWND_NOTOPMOST` doesn't move an already non-topmost window**; `ZOrder` uses `HWND_TOP` then.
+20. **Stale DPI after a scale change:** some Per-Monitor-V2 windows (WinForms tool windows seen)
+    keep returning the old `GetDpiForWindow` while Windows draws their caption at the new DPI, and
+    UIA reports the old-size buttons. `GetDpiForWindowSafe` prefers the monitor's DPI when they
+    differ, and the locator trusts `WM_GETTITLEBARINFOEX` over UIA in that case.
+21. **Never query a window synchronously from the UI thread.** UIA calls into a hung or closing
+    app blocked v2.0 for up to 60 s (a closing console window). Use the worker; probe with `WM_NULL` first.
+22. **Diagnosing:** set `WINPIN_TRACE=C:\path\trace.log` before starting WinPin to log pin clicks,
+    topmost results, foreground changes, lookups (with timings), hides and slow timer ticks.
 
 ## 6. How it was verified (and what wasn't)
 
@@ -149,11 +191,18 @@ Not verified / known soft spots:
   snap-layout flyout interplay. The Server images have no WinUI Notepad.
 - Multi-monitor and mixed-DPI moves between monitors (the VM has one display); 150 %+ scaling.
 - High-contrast themes; RTL (mirrored) title bars; elevated targets (CI runs everything elevated).
-- Long-running behaviour (hours, sleep/resume, explorer restart).
+- Long-running behaviour over hours and sleep/resume (the stress test covers minutes, Explorer
+  restarts and DPI changes, see below).
 - Live-desktop click automation is unreliable and disruptive; use Windows Sandbox (`WindowsSandbox.exe`
   with a `.wsb` mapping the exe read-only and an output folder writable; one instance at a time) or
   the CI matrix. Windows PowerShell 5.1 (`powershell.exe`), not `pwsh`, for inline `Add-Type` C#
   that uses System.Drawing.
+
+v2.1 added the stress test (`tests/stress`, workflow `stress.yml`, both CI images): 30-window
+flood, pin-all, rapid toggling, click timing (incl. clicks on background windows), a hung app,
+drag, z-order storm, 400-window churn, a timed soak, Explorer restart and a live 100 %/125 %
+scale change. It writes a report, screenshots and a WinPin trace. Since v2.1 all phases pass on
+both images; see the CHANGELOG for what v2.0 failed.
 
 ## 7. Releasing and updates
 

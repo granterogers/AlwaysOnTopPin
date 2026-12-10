@@ -8,6 +8,7 @@ namespace zorder {
 // real title bar, by anything stacked above it — instead of floating over every app.
 // 'sibling' is the target's other overlay (may be null); it is treated as already part of the
 // stack so the two overlays don't keep leap-frogging each other.
-void StackAbove(HWND overlay, HWND target, HWND sibling);
+// Returns true if it had to move the overlay.
+bool StackAbove(HWND overlay, HWND target, HWND sibling);
 
 } // namespace zorder

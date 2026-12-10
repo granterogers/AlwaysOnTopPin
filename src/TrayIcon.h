@@ -23,6 +23,8 @@ public:
 
     void Show();
     void Remove();
+    // Explorer restarted (TaskbarCreated): the new taskbar has no icons, so add ours again.
+    void Readd();
 
     // Call from the owner's WndProc when it receives WM_WINPIN_TRAYICON.
     void HandleTrayMessage(LPARAM lParam);

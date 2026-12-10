@@ -9,12 +9,19 @@
 #include "BorderOverlay.h"
 #include "Updater.h"
 #include "version.h"
+#include "Trace.h"
 
 namespace {
 
 constexpr wchar_t kMainClassName[] = L"WinPinMainWnd";
 constexpr UINT_PTR kResyncTimerId = 1;
 constexpr UINT kResyncIntervalMs = 500;
+// A display, DPI or theme change arrives as several messages while the desktop settles:
+// re-measure once things are quiet, and once more a little later.
+constexpr UINT_PTR kDisplayTimerId = 2;
+constexpr UINT_PTR kDisplayLateTimerId = 3;
+constexpr UINT kDisplaySettleMs = 400;
+constexpr UINT kDisplayLateMs = 2500;
 // One WinPin per user session; an updated instance waits here for the old one to exit.
 constexpr wchar_t kSingleInstanceMutex[] = L"Local\\WinPin.SingleInstance.6f1c2d9e";
 constexpr DWORD kUpdateHandoverWaitMs = 30000;
@@ -68,21 +75,57 @@ void HandleTrayCommand(HWND hwnd, TrayCommand cmd) {
     }
 }
 
+void OnDisplayChange(HWND hwnd, const wchar_t* what) {
+    WP_TRACE(L"%s", what);
+    SetTimer(hwnd, kDisplayTimerId, kDisplaySettleMs, nullptr);
+    SetTimer(hwnd, kDisplayLateTimerId, kDisplayLateMs, nullptr);
+}
+
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == g_taskbarCreatedMsg && g_taskbarCreatedMsg != 0) {
-        if (g_tray) g_tray->Show();
+        WP_TRACE(L"taskbar created");
+        if (g_tray) g_tray->Readd();
         return 0;
     }
 
     switch (msg) {
         case WM_TIMER:
             if (wParam == kResyncTimerId && g_tracker) g_tracker->OnTimerTick();
-            else if (g_updater) g_updater->OnTimer(wParam);
+            else if (wParam == kDisplayTimerId || wParam == kDisplayLateTimerId) {
+                KillTimer(hwnd, wParam);
+                if (g_tracker) g_tracker->OnDisplayChanged();
+            } else if (g_updater) g_updater->OnTimer(wParam);
             return 0;
+
+        // These reach only top-level windows, which is why the main window is not message-only.
+        case WM_DISPLAYCHANGE:
+            OnDisplayChange(hwnd, L"WM_DISPLAYCHANGE");
+            break;
+        case WM_DPICHANGED:
+            OnDisplayChange(hwnd, L"WM_DPICHANGED");
+            break;
+        case WM_THEMECHANGED:
+            OnDisplayChange(hwnd, L"WM_THEMECHANGED");
+            break;
+        case WM_DWMCOMPOSITIONCHANGED:
+            OnDisplayChange(hwnd, L"WM_DWMCOMPOSITIONCHANGED");
+            break;
+        case WM_SETTINGCHANGE:
+            // Only the changes that alter caption buttons or the title-bar colours.
+            if (wParam == SPI_SETNONCLIENTMETRICS || wParam == SPI_SETWORKAREA ||
+                (lParam && (lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0 ||
+                            lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"WindowMetrics") == 0))) {
+                OnDisplayChange(hwnd, L"WM_SETTINGCHANGE");
+            }
+            break;
 
         case WM_WINPIN_UPDATER:
             // An installed update has started the new version: hand over by exiting.
             if (g_updater && g_updater->OnResult(lParam)) DestroyWindow(hwnd);
+            return 0;
+
+        case WM_WINPIN_LOCATED:
+            if (g_tracker) g_tracker->OnLocated(lParam);
             return 0;
 
         case WM_WINPIN_TRAYICON:
@@ -102,6 +145,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
         case WM_DESTROY:
             KillTimer(hwnd, kResyncTimerId);
+            KillTimer(hwnd, kDisplayTimerId);
+            KillTimer(hwnd, kDisplayLateTimerId);
             g_updater.reset();
             if (g_tray) g_tray->Remove();
             if (g_tracker) g_tracker->Stop();
@@ -125,6 +170,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
         }
     }
 
+    trace::Init();
+    WP_TRACE(L"WinPin " WINPIN_VERSION_WSTR L" started, pid %lu", GetCurrentProcessId());
+
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     Gdiplus::GdiplusStartupInput gdiplusStartupInput;
@@ -143,9 +191,15 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     wc.lpszClassName = kMainClassName;
     RegisterClassExW(&wc);
 
-    HWND hiddenWnd = CreateWindowExW(0, kMainClassName, L"WinPin", 0, 0, 0, 0, 0,
-                                      HWND_MESSAGE, nullptr, hInstance, nullptr);
+    // A hidden top-level window rather than a message-only one: message-only windows get no
+    // broadcasts, and WinPin needs TaskbarCreated (to restore its tray icon after Explorer
+    // restarts) and the display / theme change notifications. Never shown.
+    HWND hiddenWnd = CreateWindowExW(WS_EX_TOOLWINDOW, kMainClassName, L"WinPin", WS_POPUP, 0, 0, 0, 0,
+                                      nullptr, nullptr, hInstance, nullptr);
     if (!hiddenWnd) return 1;
+
+    // Let Explorer's TaskbarCreated broadcast through when WinPin runs elevated.
+    if (g_taskbarCreatedMsg) ChangeWindowMessageFilterEx(hiddenWnd, g_taskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
 
     g_config.Load();
     g_tracker = std::make_unique<WindowTracker>(hInstance, g_config);
@@ -160,7 +214,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
         g_tray->NotifyBalloon(L"WinPin", L"Run WinPin as administrator to pin elevated windows.");
     };
 
-    g_tracker->Start();
+    g_tracker->Start(hiddenWnd);
     g_tray->Show();
     SetTimer(hiddenWnd, kResyncTimerId, kResyncIntervalMs, nullptr);
 
