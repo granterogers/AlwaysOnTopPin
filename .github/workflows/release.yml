@@ -55,17 +55,26 @@ jobs:
         shell: cmd
         run: scripts\build.bat
 
+      - name: Build ARM64 (scripts\build.bat arm64)
+        if: steps.v.outputs.exists == 'false'
+        shell: cmd
+        run: scripts\build.bat arm64
+
       - name: Check the binary
         if: steps.v.outputs.exists == 'false'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -match 'Hostx64\\x64' | Select-Object -First 1
-          $deps = & $dumpbin.FullName /dependents build\WinPin.exe
-          $deps
-          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { throw 'Dynamic CRT dependency found' }
-          $embedded = (Get-Item build\WinPin.exe).VersionInfo.ProductVersion
-          if ($embedded -ne '${{ steps.v.outputs.version }}') { throw "Exe reports version $embedded, expected ${{ steps.v.outputs.version }}" }
+          foreach ($b in @(@{ Path = 'build\WinPin.exe'; Machine = '8664' }, @{ Path = 'build-arm64\WinPin.exe'; Machine = 'AA64' })) {
+            $deps = & $dumpbin.FullName /dependents $b.Path
+            $deps
+            if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { throw "Dynamic CRT dependency found in $($b.Path)" }
+            $headers = & $dumpbin.FullName /headers $b.Path
+            if (-not ($headers -match "^\s*$($b.Machine) machine")) { throw "$($b.Path) is not machine $($b.Machine)" }
+            $embedded = (Get-Item $b.Path).VersionInfo.ProductVersion
+            if ($embedded -ne '${{ steps.v.outputs.version }}') { throw "$($b.Path) reports version $embedded, expected ${{ steps.v.outputs.version }}" }
+          }
 
       - name: Prepare release files
         if: steps.v.outputs.exists == 'false'
@@ -74,9 +83,12 @@ jobs:
           $ver = '${{ steps.v.outputs.version }}'
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item build\WinPin.exe dist\WinPin.exe
+          Copy-Item build-arm64\WinPin.exe dist\WinPin-arm64.exe
           Copy-Item scripts\install.ps1 dist\install.ps1
           $hash = (Get-FileHash -Algorithm SHA256 dist\WinPin.exe).Hash.ToLowerInvariant()
           Set-Content -Path dist\WinPin.exe.sha256 -Value "$hash  WinPin.exe" -Encoding ascii -NoNewline
+          $hashArm = (Get-FileHash -Algorithm SHA256 dist\WinPin-arm64.exe).Hash.ToLowerInvariant()
+          Set-Content -Path dist\WinPin-arm64.exe.sha256 -Value "$hashArm  WinPin-arm64.exe" -Encoding ascii -NoNewline
 
           # Release notes: this version's CHANGELOG section plus install instructions.
           $lines = Get-Content CHANGELOG.md
@@ -94,7 +106,10 @@ jobs:
             ''
             'Already running WinPin 2.0 or later? It updates itself within 15 minutes (or use **Check for Updates** in the tray menu).'
             ''
-            "SHA-256 of WinPin.exe: ``$hash``"
+            'The installer picks the build for your PC: WinPin.exe (x64) or WinPin-arm64.exe (ARM64, such as Snapdragon laptops).'
+            ''
+            "SHA-256 of WinPin.exe: ``$hash``  "
+            "SHA-256 of WinPin-arm64.exe: ``$hashArm``"
             ''
           ) + $section
           Set-Content -Path notes.md -Value ($notes -join "`n") -Encoding utf8
@@ -113,5 +128,5 @@ jobs:
         shell: pwsh
         run: |
           $ver = '${{ steps.v.outputs.version }}'
-          gh release create "v$ver" dist\WinPin.exe dist\WinPin.exe.sha256 dist\install.ps1 `
+          gh release create "v$ver" dist\WinPin.exe dist\WinPin.exe.sha256 dist\WinPin-arm64.exe dist\WinPin-arm64.exe.sha256 dist\install.ps1 `
             --title "WinPin v$ver" --notes-file dist\release-notes.md --target $env:GITHUB_SHA

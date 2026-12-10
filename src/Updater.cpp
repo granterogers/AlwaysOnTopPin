@@ -15,8 +15,16 @@ namespace {
 
 constexpr wchar_t kLatestReleaseUrl[] =
     L"https://api.github.com/repos/granterogers/AlwaysOnTopPin/releases/latest";
+// Each release carries one exe per architecture; a build updates itself with its own kind.
+#if defined(_M_ARM64)
+constexpr char kAssetName[] = "WinPin-arm64.exe";
+constexpr char kChecksumAssetName[] = "WinPin-arm64.exe.sha256";
+constexpr wchar_t kAssetNameW[] = L"WinPin-arm64.exe";
+#else
 constexpr char kAssetName[] = "WinPin.exe";
 constexpr char kChecksumAssetName[] = "WinPin.exe.sha256";
+constexpr wchar_t kAssetNameW[] = L"WinPin.exe";
+#endif
 
 constexpr UINT kFirstCheckDelayMs = 60 * 1000;      // let login settle first
 constexpr UINT kCheckIntervalMs = 15 * 60 * 1000;   // then every 15 minutes
@@ -353,7 +361,7 @@ void Check(UpdateResult& r) {
         }
     }
     if (exeUrl.empty()) {
-        r.error = L"release v" + r.version + L" has no WinPin.exe";
+        r.error = L"release v" + r.version + L" has no " + kAssetNameW;
         return;
     }
     if (!IsHex64(expected) && !checksumUrl.empty()) {
@@ -363,7 +371,7 @@ void Check(UpdateResult& r) {
         }
     }
     if (!IsHex64(expected)) {
-        r.error = L"release v" + r.version + L" has no SHA-256 for WinPin.exe";
+        r.error = L"release v" + r.version + L" has no SHA-256 for " + kAssetNameW;
         return;
     }
 
