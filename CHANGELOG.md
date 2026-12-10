@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.1.1
+
+- **WinPin is just `WinPin.exe`.** Nothing else is written next to it any more:
+  - no `winpin-update.log` (update activity goes only to the opt-in `WINPIN_TRACE` diagnostic file);
+  - no `winpin.exclude.txt` until you open it from the tray menu (**Edit Exclusion List...**).
+  - Files older versions left behind (the update log, an exclusion list with no entries) are
+    removed when WinPin starts. An exclusion list you have added entries to is kept.
+- A caption-button lookup that raced a window move (the window moved while it was being
+  measured) is now discarded and repeated; before, it could leave that window's pin one cell
+  off until the next lookup.
+
 ## v2.1.0
 
 Reliability release from a stress test of v2.0 (50-window floods, ~1,400-window churn,

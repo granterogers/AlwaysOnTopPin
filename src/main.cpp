@@ -201,6 +201,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
     // Let Explorer's TaskbarCreated broadcast through when WinPin runs elevated.
     if (g_taskbarCreatedMsg) ChangeWindowMessageFilterEx(hiddenWnd, g_taskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
 
+    g_config.RemoveLegacyFiles();
     g_config.Load();
     g_tracker = std::make_unique<WindowTracker>(hInstance, g_config);
     g_tray = std::make_unique<TrayIcon>(hiddenWnd, hInstance);
