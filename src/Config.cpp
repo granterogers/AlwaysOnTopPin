@@ -2,6 +2,8 @@
 #include <shellapi.h>
 #include <fstream>
 #include <algorithm>
+#include <cwchar>
+#include <vector>
 
 namespace {
 
@@ -19,6 +21,9 @@ std::wstring Trim(const std::wstring& s) {
 
 constexpr wchar_t kRunKeyPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValueName[] = L"WinPin";
+constexpr wchar_t kSettingsKeyPath[] = L"Software\\WinPin";
+constexpr wchar_t kHotkeyValueName[] = L"Hotkey";
+constexpr wchar_t kAlwaysOnTopValueName[] = L"AlwaysOnTopApps";
 constexpr wchar_t kExcludeTemplate[] =
     L"# WinPin exclusion list\r\n"
     L"# One process executable name per line (e.g. notepad.exe). Case-insensitive.\r\n"
@@ -59,6 +64,7 @@ void Config::Load() {
     m_excluded.clear();
     // No file is fine: nothing is excluded. It is created only when the user opens it.
     ReadEntries(GetExcludeFilePath(), m_excluded);
+    LoadSettings();
 }
 
 void Config::Reload() {
@@ -105,5 +111,81 @@ void Config::SetStartupEnabled(bool enabled) {
         RegDeleteValueW(hKey, kRunValueName);
     }
 
+    RegCloseKey(hKey);
+}
+
+void Config::LoadSettings() {
+    m_hotkeyEnabled = true;
+    m_alwaysOnTop.clear();
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKeyPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS) return;
+    DWORD value = 1, size = sizeof(value), type = 0;
+    if (RegQueryValueExW(hKey, kHotkeyValueName, nullptr, &type, reinterpret_cast<BYTE*>(&value), &size) ==
+            ERROR_SUCCESS &&
+        type == REG_DWORD) {
+        m_hotkeyEnabled = value != 0;
+    }
+    DWORD bytes = 0;
+    if (RegQueryValueExW(hKey, kAlwaysOnTopValueName, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+        type == REG_MULTI_SZ && bytes > 0) {
+        std::vector<wchar_t> buf(bytes / sizeof(wchar_t) + 2, L'\0');
+        if (RegQueryValueExW(hKey, kAlwaysOnTopValueName, nullptr, &type, reinterpret_cast<BYTE*>(buf.data()), &bytes) ==
+            ERROR_SUCCESS) {
+            for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) {
+                std::wstring name = Trim(p);
+                if (!name.empty()) m_alwaysOnTop.insert(ToLower(name));
+            }
+        }
+    }
+    RegCloseKey(hKey);
+}
+
+void Config::SetHotkeyEnabled(bool enabled) {
+    m_hotkeyEnabled = enabled;
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKeyPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) !=
+        ERROR_SUCCESS) {
+        return;
+    }
+    DWORD value = enabled ? 1 : 0;
+    RegSetValueExW(hKey, kHotkeyValueName, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(hKey);
+}
+
+bool Config::IsAlwaysOnTopApp(const std::wstring& exeName) const {
+    return !exeName.empty() && m_alwaysOnTop.count(ToLower(exeName)) > 0;
+}
+
+void Config::SetAlwaysOnTopApp(const std::wstring& exeName, bool on) {
+    if (exeName.empty()) return;
+    if (on) m_alwaysOnTop.insert(ToLower(exeName));
+    else m_alwaysOnTop.erase(ToLower(exeName));
+    SaveAlwaysOnTopApps();
+}
+
+std::vector<std::wstring> Config::AlwaysOnTopApps() const {
+    std::vector<std::wstring> apps(m_alwaysOnTop.begin(), m_alwaysOnTop.end());
+    std::sort(apps.begin(), apps.end());
+    return apps;
+}
+
+void Config::SaveAlwaysOnTopApps() const {
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKeyPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) !=
+        ERROR_SUCCESS) {
+        return;
+    }
+    if (m_alwaysOnTop.empty()) {
+        RegDeleteValueW(hKey, kAlwaysOnTopValueName);
+    } else {
+        std::wstring multi;
+        for (const std::wstring& app : AlwaysOnTopApps()) {
+            multi += app;
+            multi.push_back(L'\0');
+        }
+        multi.push_back(L'\0');
+        RegSetValueExW(hKey, kAlwaysOnTopValueName, 0, REG_MULTI_SZ, reinterpret_cast<const BYTE*>(multi.data()),
+                       static_cast<DWORD>(multi.size() * sizeof(wchar_t)));
+    }
     RegCloseKey(hKey);
 }

@@ -1,25 +1,40 @@
 name: App repro
 
-# Runs WinPin next to third-party apps with custom title bars (new Microsoft Teams, ChatGPT
-# desktop) on a throwaway VM and records what WinPin's locator sees. On demand and on pushes
-# to work branches only.
+# Runs WinPin next to popular third-party apps (many with custom title bars) on throwaway VMs
+# and records what WinPin's locator sees, with screenshots and a verdict per app. On demand,
+# and on pushes to work branches that touch the locator or this test.
 on:
   workflow_dispatch:
   push:
     branches: ['claude/**', 'test/**']
-    paths: ['src/**', 'tests/apps/**', 'tests/ui/Harness.cs', '.github/workflows/apps.yml']
+    paths: ['src/ButtonLocator.*', 'src/WindowTracker.*', 'tests/apps/**', 'tests/ui/Harness.cs', '.github/workflows/apps.yml']
 
 jobs:
   app:
     strategy:
       fail-fast: false
       matrix:
-        # winget (needed for the Store apps) is only on the windows-2025 image.
+        # winget (needed to install the apps) is only on the windows-2025 image; Teams has its
+        # own installer, so it also runs on windows-2022 (Windows 10 UI).
         include:
-          - { os: windows-2025, app: teams }
-          - { os: windows-2022, app: teams }
-          - { os: windows-2025, app: chatgpt }
-          - { os: windows-2025, app: chatgpt-classic }
+          - { os: windows-2025, app: teams,          start: '^Microsoft Teams' }
+          - { os: windows-2022, app: teams,          start: '^Microsoft Teams' }
+          - { os: windows-2025, app: chatgpt,        start: '^ChatGPT$',         id: 9PLM9XGG6VKS,               source: msstore }
+          - { os: windows-2025, app: chatgpt-classic, start: '^ChatGPT Classic', id: 9NT1R1C2HH7J,               source: msstore }
+          - { os: windows-2025, app: slack,          start: '^Slack$',           id: SlackTechnologies.Slack,    source: winget }
+          - { os: windows-2025, app: discord,        start: '^Discord$',         id: Discord.Discord,            source: winget }
+          - { os: windows-2025, app: zoom,           start: '^Zoom',             id: Zoom.Zoom,                  source: winget }
+          - { os: windows-2025, app: notion,         start: '^Notion$',          id: Notion.Notion,              source: winget }
+          - { os: windows-2025, app: obsidian,       start: '^Obsidian$',        id: Obsidian.Obsidian,          source: winget }
+          - { os: windows-2025, app: telegram,       start: '^Telegram',         id: Telegram.TelegramDesktop,   source: winget }
+          - { os: windows-2025, app: signal,         start: '^Signal$',          id: OpenWhisperSystems.Signal,  source: winget }
+          - { os: windows-2025, app: figma,          start: '^Figma$',           id: Figma.Figma,                source: winget }
+          - { os: windows-2025, app: vlc,            start: '^VLC media player', id: VideoLAN.VLC,               source: winget }
+          - { os: windows-2025, app: notepadpp,      start: '^Notepad\+\+',      id: Notepad++.Notepad++,        source: winget }
+          - { os: windows-2025, app: whatsapp,       start: '^WhatsApp',         id: 9NKSQGP7F2NH,               source: msstore }
+          - { os: windows-2025, app: outlook,        start: '^Outlook',          id: 9NRX63209R7B,               source: msstore }
+          - { os: windows-2025, app: todo,           start: '^Microsoft To Do',  id: 9NBLGGH5R558,               source: msstore }
+          - { os: windows-2025, app: calculator,     start: '^Calculator',       id: 9WZDNCRFHVN5,               source: msstore }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -50,22 +65,25 @@ jobs:
             Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2243204&clcid=0x409' -OutFile app-dl\teamsbootstrapper.exe -UseBasicParsing
             & app-dl\teamsbootstrapper.exe -p
           }
-          Get-AppxPackage -Name MSTeams | Format-List Name, Version, PackageFullName
 
-      - name: Install ChatGPT (Microsoft Store)
-        if: startsWith(matrix.app, 'chatgpt')
+      - name: Install ${{ matrix.app }} (winget)
+        if: matrix.id != ''
         shell: powershell
         continue-on-error: true
         run: |
-          # 9PLM9XGG6VKS: the current ChatGPT app; 9NT1R1C2HH7J: ChatGPT Classic.
-          $id = if ('${{ matrix.app }}' -eq 'chatgpt') { '9PLM9XGG6VKS' } else { '9NT1R1C2HH7J' }
-          winget install --id $id --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-          Get-AppxPackage | Where-Object Name -match 'ChatGPT|OpenAI' | Format-List Name, Version, PackageFullName, InstallLocation
+          $before = @(Get-Process | ForEach-Object Id)
+          winget install --id '${{ matrix.id }}' --source ${{ matrix.source }} --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          # Some installers start the app (Discord): close it, so the repro launches it itself
+          # and sees its windows as new.
+          Start-Sleep 10
+          Get-Process | Where-Object { $before -notcontains $_.Id -and $_.MainWindowHandle -ne 0 -and $_.Path -and $_.Path -notmatch '\\Windows\\' } |
+            ForEach-Object { Write-Host "Closing $($_.ProcessName) started by the installer"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+          Start-Sleep 3
 
       - name: Run repro
         shell: powershell
         timeout-minutes: 15
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\apps\run-app.ps1 -App ${{ matrix.app }} -Exe build\WinPin.exe -Out app-out -ScaleStep 1 -Probe build-probe\Release\WinPinProbe.exe
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\apps\run-app.ps1 -App '${{ matrix.app }}' -StartName '${{ matrix.start }}' -Exe build\WinPin.exe -Out app-out -ScaleStep 1 -Probe build-probe\Release\WinPinProbe.exe
 
       - name: Upload results
         if: always()

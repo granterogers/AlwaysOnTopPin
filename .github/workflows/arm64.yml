@@ -1,0 +1,89 @@
+name: ARM64
+
+# WinPin's native ARM64 build on a Windows 11 ARM64 VM: builds it there (scripts\build.bat
+# arm64), checks it is an ARM64 exe with the CRT linked in, installs it with the real
+# install.ps1 (which must pick WinPin-arm64.exe on this machine), then runs the UI matrix's
+# built-in scenarios and the feature test against it.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**', 'test/**']
+    paths: ['src/**', 'CMakeLists.txt', 'winpin.rc', 'app.manifest', 'scripts/**', '.github/workflows/arm64.yml']
+
+jobs:
+  arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ARM64 (scripts\build.bat arm64)
+        shell: cmd
+        run: |
+          echo PROCESSOR_ARCHITECTURE=%PROCESSOR_ARCHITECTURE%
+          scripts\build.bat arm64
+
+      - name: Check the binary
+        shell: powershell
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -match 'Host(arm64|x64)\\(arm64|x64)' | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents build-arm64\WinPin.exe
+          $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { throw 'Dynamic CRT dependency found' }
+          $headers = & $dumpbin.FullName /headers build-arm64\WinPin.exe
+          $headers | Select-String 'machine'
+          if (-not ($headers -match '^\s*AA64 machine')) { throw 'Not an ARM64 exe' }
+
+      - name: Install with install.ps1 (must choose the ARM64 build)
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          # The x64 asset is a decoy here: installing it would fail the machine check below.
+          Copy-Item C:\Windows\System32\notepad.exe dist\WinPin.exe
+          Copy-Item build-arm64\WinPin.exe dist\WinPin-arm64.exe
+          foreach ($n in 'WinPin.exe', 'WinPin-arm64.exe') {
+            $h = (Get-FileHash -Algorithm SHA256 "dist\$n").Hash.ToLowerInvariant()
+            Set-Content -Path "dist\$n.sha256" -Value "$h  $n" -Encoding ascii -NoNewline
+          }
+          $env:WINPIN_INSTALL_BASE = ([Uri](Resolve-Path dist).Path).AbsoluteUri
+          $env:WINPIN_INSTALL_DIR = "$env:RUNNER_TEMP\WinPinInstall"
+          $env:WINPIN_NO_STARTUP = '1'
+          & .\scripts\install.ps1
+          $exe = "$env:WINPIN_INSTALL_DIR\WinPin.exe"
+          $installed = (Get-FileHash -Algorithm SHA256 $exe).Hash
+          if ($installed -ne (Get-FileHash -Algorithm SHA256 build-arm64\WinPin.exe).Hash) { throw 'install.ps1 did not install the ARM64 build' }
+          Start-Sleep 3
+          $p = Get-Process WinPin -ErrorAction Stop
+          "Installed and running: pid $($p.Id) $($p.Path)"
+          $p | Stop-Process -Force
+
+      - name: Keep Windows' first-run screens out of the way
+        shell: powershell
+        run: |
+          # The windows-11-arm image can show the full-screen "Choose privacy settings for your
+          # device" page in the middle of a run; it covers the desktop and takes all input.
+          reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement /v ScoobeSystemSettingEnabled /t REG_DWORD /d 0 /f
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager /v SubscribedContent-310093Enabled /t REG_DWORD /d 0 /f
+          Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | ForEach-Object { "Stopping $($_.ProcessName)"; Stop-Process -Id $_.Id -Force }
+
+      - name: UI matrix (built-in scenarios)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\ui\run-matrix.ps1 -Exe build-arm64\WinPin.exe -Out ui-out -ScaleStep 1 -Only '^(winforms|dialog|toolwindow|nomaximize|wpf|notepad|cmd-console|explorer|regedit|edge|overlap|twomax|minimize|fullscreen|idle|winpin)'
+
+      - name: Feature test
+        if: always()
+        shell: powershell
+        run: |
+          Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | ForEach-Object { "Stopping $($_.ProcessName)"; Stop-Process -Id $_.Id -Force }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\features\run-features.ps1 -Exe build-arm64\WinPin.exe -Out features-out
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64
+          path: |
+            ui-out
+            features-out
