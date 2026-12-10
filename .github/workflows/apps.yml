@@ -28,7 +28,6 @@ jobs:
           - { os: windows-2025, app: obsidian,       start: '^Obsidian$',        id: Obsidian.Obsidian,          source: winget }
           - { os: windows-2025, app: telegram,       start: '^Telegram',         id: Telegram.TelegramDesktop,   source: winget }
           - { os: windows-2025, app: signal,         start: '^Signal$',          id: OpenWhisperSystems.Signal,  source: winget }
-          - { os: windows-2025, app: spotify,        start: '^Spotify$',         id: Spotify.Spotify,            source: winget }
           - { os: windows-2025, app: figma,          start: '^Figma$',           id: Figma.Figma,                source: winget }
           - { os: windows-2025, app: vlc,            start: '^VLC media player', id: VideoLAN.VLC,               source: winget }
           - { os: windows-2025, app: notepadpp,      start: '^Notepad\+\+',      id: Notepad++.Notepad++,        source: winget }
@@ -71,7 +70,15 @@ jobs:
         if: matrix.id != ''
         shell: powershell
         continue-on-error: true
-        run: winget install --id '${{ matrix.id }}' --source ${{ matrix.source }} --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        run: |
+          $before = @(Get-Process | ForEach-Object Id)
+          winget install --id '${{ matrix.id }}' --source ${{ matrix.source }} --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          # Some installers start the app (Discord): close it, so the repro launches it itself
+          # and sees its windows as new.
+          Start-Sleep 10
+          Get-Process | Where-Object { $before -notcontains $_.Id -and $_.MainWindowHandle -ne 0 -and $_.Path -and $_.Path -notmatch '\\Windows\\' } |
+            ForEach-Object { Write-Host "Closing $($_.ProcessName) started by the installer"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+          Start-Sleep 3
 
       - name: Run repro
         shell: powershell

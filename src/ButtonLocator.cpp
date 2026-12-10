@@ -283,6 +283,70 @@ bool CaptionHostChild(HWND target, const RECT& frame, UINT dpi, RECT& outMin) {
     return s.ok;
 }
 
+// Apps that draw their caption buttons as web content without making them accessible
+// (Obsidian) answer HTCLIENT over the buttons and HTCAPTION over the empty title bar, and
+// nothing in UI Automation. Their buttons then show up in the caption row as a block of
+// HTCLIENT flush with the right edge: one to four button-sized islands, possibly separated by
+// a pixel or two of HTCAPTION, with draggable title bar to their left. Returns the leftmost
+// island (minimize, or close in a close-only window) as tall as the title bar.
+bool ClientButtonBlock(HWND target, const RECT& frame, UINT dpi, RECT& outMin) {
+    const int y = frame.top + dpi::Scale(10, dpi);
+    const int xEnd = std::max<int>(frame.left, frame.right - dpi::Scale(4 * 72 + 64, dpi));
+    const int maxGap = dpi::Scale(3, dpi);
+    const int minCaption = dpi::Scale(24, dpi);
+    const int minIsland = dpi::Scale(28, dpi), maxIsland = dpi::Scale(80, dpi);
+
+    struct Island { int left, right; };
+    std::vector<Island> islands;
+    int x = frame.right - 1;
+    // The resize border along the right edge.
+    while (x >= xEnd) {
+        int ht = HitTest(target, x, y);
+        if (ht == -1) return false;
+        if (ht != HTRIGHT && ht != HTTOPRIGHT && ht != HTBORDER && ht != HTTOP) break;
+        --x;
+    }
+    int captionRun = 0, captionStart = 0;
+    int islandRight = -1;
+    for (; x >= xEnd; --x) {
+        int ht = HitTest(target, x, y);
+        if (ht == -1) return false;
+        if (ht == HTCLIENT) {
+            if (captionRun > maxGap) return false; // a gap too wide to be between buttons
+            if (islandRight < 0) islandRight = x + 1;
+            captionRun = 0;
+        } else if (ht == HTCAPTION) {
+            if (islandRight >= 0) {
+                islands.push_back({x + 1, islandRight});
+                islandRight = -1;
+            }
+            if (captionRun == 0) captionStart = x;
+            if (++captionRun >= minCaption) break;
+        } else {
+            return false; // a real caption button code or something else: not this kind of title bar
+        }
+    }
+    if (captionRun < minCaption || islands.empty() || islands.size() > 4) return false;
+    for (const Island& i : islands) {
+        int w = i.right - i.left;
+        if (w < minIsland || w > maxIsland) return false;
+    }
+
+    // The title bar's height: how far down the empty title bar just left of the block goes.
+    const int cx = captionStart;
+    int bottom = -1;
+    for (int yy = y; yy < frame.top + dpi::Scale(72, dpi); ++yy) {
+        int ht = HitTest(target, cx, yy);
+        if (ht == -1) return false;
+        if (ht != HTCAPTION) break;
+        bottom = yy + 1;
+    }
+    if (bottom - frame.top < dpi::Scale(20, dpi)) return false;
+    const Island& leftmost = islands.back();
+    outMin = RECT{leftmost.left, frame.top, leftmost.right, bottom};
+    return true;
+}
+
 // The minimize button according to the window itself (WM_GETTITLEBARINFOEX), or false if it
 // has none or doesn't answer.
 bool TitleBarInfoMinimize(HWND target, RECT& out) {
@@ -686,6 +750,13 @@ bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, 
     if (CaptionHostChild(target, frame, dpi, outMin)) {
         if (trace) *trace += L"caption buttons in a child window\n";
         captionHost = true;
+        return true;
+    }
+    // Or drawn as page content that only hit-testing tells from empty title bar (Obsidian).
+    if (hitTestable && ClientButtonBlock(target, frame, dpi, outMin)) {
+        if (trace) *trace += L"caption buttons are client-area content (hit-test block)\n";
+        controls.clear();
+        reportsButtons = true;
         return true;
     }
     controls.clear();

@@ -39,7 +39,7 @@ public static class PinMe {
         f.Text = args.Length > 0 ? args[0] : "pinme";
         f.StartPosition = FormStartPosition.Manual;
         f.Location = new Point(args.Length > 1 ? int.Parse(args[1]) : 100, 120);
-        f.Size = new Size(640, 400);
+        f.Size = new Size(440, 300);
         Application.Run(f);
     }
 }
@@ -102,13 +102,31 @@ function Stop-WinPin() { Get-Process WinPin -ErrorAction SilentlyContinue | Stop
 
 # ---------------------------------------------------------------- setup
 Stop-WinPin
+# Which global shortcuts are free on this machine (diagnostics: Windows and preinstalled apps
+# reserve some combinations).
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class HK {
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
+}
+'@
+$combos = [ordered]@{ 'Ctrl+Win+T' = @(0x0A, 0x54); 'Ctrl+Win+P' = @(0x0A, 0x50); 'Alt+Win+T' = @(0x09, 0x54); 'Ctrl+Alt+T' = @(0x03, 0x54);
+    'Ctrl+Alt+P' = @(0x03, 0x50); 'Ctrl+Shift+Win+T' = @(0x0E, 0x54); 'Ctrl+Win+A' = @(0x0A, 0x41); 'Ctrl+Win+Up' = @(0x0A, 0x26) }
+$i = 100
+foreach ($k in $combos.Keys) {
+    $ok = [HK]::RegisterHotKey([IntPtr]::Zero, $i, $combos[$k][0] -bor 0x4000, $combos[$k][1])
+    if ($ok) { [void][HK]::UnregisterHotKey([IntPtr]::Zero, $i) }
+    Log ("hotkey {0}: {1}" -f $k, $(if ($ok) { 'free' } else { 'taken' }))
+    $i++
+}
 Remove-Item 'HKCU:\Software\WinPin' -Recurse -Force -ErrorAction SilentlyContinue
 $env:WINPIN_TRACE = "$Out\trace.txt"
 Log "Minimized $([H]::ClearDesktop()) pre-existing windows"
 $winpin = Start-WinPin
 
 # ---------------------------------------------------------------- keyboard shortcut
-$a = Start-PinMe 'WinPin shortcut test' 120
+$a = Start-PinMe 'WinPin shortcut test' 40
 Check 'shortcut: test window found' ($a -ne [IntPtr]::Zero)
 [H]::Activate($a); Start-Sleep 1
 Check 'shortcut: window has a pin' ((WaitPin $a).Right -gt 0)
@@ -120,7 +138,7 @@ Hotkey
 Check 'shortcut: Ctrl+Win+T again unpins it' (WaitTopmost $a $false) "topmost=$([H]::IsTopmost($a))"
 
 # A window WinPin doesn't decorate (no caption) can still be pinned from the keyboard.
-$b = Start-PinMe 'WinPin captionless test' 820
+$b = Start-PinMe 'WinPin captionless test' 520
 if ($b -ne [IntPtr]::Zero) {
     # WS_CAPTION off: WinPin stops showing a pin for it.
     $style = [H]::Style($b) -band (-bnot 0x00C00000L)
@@ -145,7 +163,7 @@ Check 'menu: "Unpin" unpins the window' (WaitTopmost $a $false)
 Check 'rule: "Always Pin pinme.exe" opens and is picked' (Pin-Menu $a 2 $null)
 Check 'rule: stored in the registry' ((Rule-Value) -match '^pinme\.exe$') "AlwaysOnTopApps=$(Rule-Value)"
 Check 'rule: the open window is pinned' (WaitTopmost $a $true)
-$c = Start-PinMe 'WinPin rule new window' 820
+$c = Start-PinMe 'WinPin rule new window' 520
 Check 'rule: a new window of the app is pinned' (WaitTopmost $c $true 5000) "topmost=$([H]::IsTopmost($c))"
 Shot '03-rule-new-window'
 Check 'rule: its pin shows pinned' ((WaitPin $c).Right -gt 0)
@@ -163,14 +181,14 @@ Check 'rule: ...and it stays unpinned' (-not [H]::IsTopmost($c))
 Get-Process pinme -ErrorAction SilentlyContinue | Stop-Process -Force
 Stop-WinPin
 $winpin = Start-WinPin
-$d = Start-PinMe 'WinPin rule after restart' 120
+$d = Start-PinMe 'WinPin rule after restart' 40
 Check 'rule: kept across a WinPin restart' (WaitTopmost $d $true 5000) "topmost=$([H]::IsTopmost($d))"
 
 # Turning the rule off (the menu item is checked now) stops new windows being pinned.
 [H]::Activate($d); Start-Sleep 1
 Check 'rule: "Always Pin" picked again to turn it off' (Pin-Menu $d 2 '04-rule-menu-checked')
 Check 'rule: removed from the registry' ((Rule-Value) -eq '') "AlwaysOnTopApps=$(Rule-Value)"
-$e = Start-PinMe 'WinPin rule off' 820
+$e = Start-PinMe 'WinPin rule off' 520
 Start-Sleep 3
 Check 'rule: off, a new window is not pinned' (-not [H]::IsTopmost($e))
 
