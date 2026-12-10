@@ -245,7 +245,9 @@ exclusion list, if you create one).
 Or all at once, in PowerShell:
 
 ```powershell
-Stop-Process -Name WinPin -ErrorAction SilentlyContinue; Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name WinPin -ErrorAction SilentlyContinue; Remove-Item "$env:LOCALAPPDATA\Programs\WinPin" -Recurse -Force
+Stop-Process -Name WinPin -ErrorAction SilentlyContinue
+Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name WinPin -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Programs\WinPin" -Recurse -Force
 ```
 
 ## Known limitations
