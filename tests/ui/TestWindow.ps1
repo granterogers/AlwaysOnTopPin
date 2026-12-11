@@ -46,6 +46,7 @@ using System.Runtime.InteropServices;
 public class WebTitleForm : Form {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
     static readonly Color Bar = Color.FromArgb(24, 26, 38), Ink = Color.FromArgb(225, 225, 230);
     readonly bool host;
@@ -99,7 +100,7 @@ public class WebTitleForm : Form {
             var before = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
             base.WndProc(ref m);
             var after = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
-            after.T = WindowState == FormWindowState.Maximized ? before.T + (after.L - before.L) : before.T;
+            after.T = IsZoomed(Handle) ? before.T + (after.L - before.L) : before.T;
             Marshal.StructureToPtr(after, m.LParam, false);
             m.Result = IntPtr.Zero;
             return;

@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.2.2
+
+- **New Outlook and new Teams:** the pin no longer lands on your profile picture. These apps
+  draw their title bar as web content and don't say where their own buttons are, so WinPin
+  now looks at what the window draws there (the profile picture, the bell, "...") and moves
+  the pin to the nearest empty stretch of title bar. If no stretch is wide enough for a whole
+  pin, a narrower one goes into the nearest gap between the app's buttons. Figma's menu
+  button, which the pin used to cover, is uncovered too.
+
 ## v2.2.1
 
 - **Right-clicking a pin does nothing again.** The pin menu and the **Always Pin** feature

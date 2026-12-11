@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.1**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.2**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -76,8 +76,8 @@ layout (rightmost run of equal cells), then checked with `WM_NCHITTEST` and corr
 window's own hit-testing if it disagrees. Without a UIA answer: the window's hit-testing (its
 minimize replaced by `WM_GETTITLEBARINFOEX`'s when that is clearly wider: classic metrics), then
 a child window flush with the frame's top-right corner sized like three caption buttons (new
-Teams hosts its buttons in one; the pin then slides off UIA's controls only, since Teams answers
-`HTCLIENT` everywhere); geometric estimate as last resort. The result is cached
+Teams hosts its buttons in one; Teams answers `HTCLIENT` everywhere); geometric estimate as
+last resort. The result is cached
 relative to the frame's top-right and re-queried on size/DPI/maximize change (throttled to
 300 ms while resizing), again 1 s and 3 s after the window appears or changes layout (custom
 title bars finish laying out late), then every 10 s (2 s while on the geometric fallback), never
@@ -87,7 +87,14 @@ interactive UIA element the corner walk saw (the walk covers 9 cells for this), 
 covers an app's own title-bar control (VS Code's layout toggles, Firefox's tab list answer
 `HTCLIENT`; VS Code's hit-testing is briefly stale after a resize, hence the UIA check). UIA
 controls are ignored when hit-testing had to override UIA's minimize (Firefox: its bounds are
-wrong). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
+wrong). When the window doesn't report its buttons through hit-testing and the default cell
+answers `HTCLIENT` (or the buttons are in a host child), the title bar is the app's own
+drawing (new Outlook, new Teams, Figma): `DrawnTitleBarContent` captures the window with
+`PrintWindow(PW_RENDERFULLCONTENT)` (its own pixels, WebView2 included, nothing on top) and
+turns columns of luma edges in the pin's row into blockers alongside UIA's controls. A cell
+that answers `HTCAPTION` is left alone (standard frames, Explorer, Terminal), as are
+DPI-virtualized windows. If no whole cell fits within 5 cells, the nearest gap of at least
+30 logical px gets a narrower pin (`Slide::width`, stored as the cached cell width). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
 Firefox / Store apps are shown cloaked and uncloaked later.
 Each pin and border is stacked directly above its target (`ZOrder`), re-asserted on reposition
 and on every foreground change, then every 40 ms for 1.2 s after it (apps that raise themselves
@@ -189,7 +196,11 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
     - *New Teams* (`TeamsWebView`): the caption buttons live in a `Chrome_WidgetWin_0` child,
       flush top-right, 3 x 50 x 48 logical px. UIA's TitleBar buttons have empty bounds;
       `WM_NCHITTEST` is `HTCLIENT` everywhere; `DWMWA_CAPTION_BUTTON_BOUNDS` describes hidden
-      37 px DWM buttons. The profile avatar sits right next to minimize, and UIA reports it.
+      37 px DWM buttons. The profile avatar sits right next to minimize; signed out (CI), UIA
+      reports it, but signed in (owner's PC, v2.2.1) the pin still landed on it and on new
+      Outlook's, which is why v2.2.2 reads the drawn pixels. CI can't sign in to either app, so
+      `tests/ui` has look-alikes: `web-captionhost` (Teams) and `web-uiabuttons` (Outlook), a
+      bell, "..." and avatar drawn left of the caption buttons; the pin must land left of the bell.
       The UIA walk of Teams can block for up to a minute while it loads, so the stuck-lookup
       back-off matters here.
     - *ChatGPT* (current app, package `OpenAI.Codex`, Chromium): reports its buttons through

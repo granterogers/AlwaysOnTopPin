@@ -225,7 +225,7 @@ Actions, and you can always [build it yourself](#for-developers).
 Any window with a title bar: classic Win32 apps, File Explorer, browsers, Electron and
 WebView2 apps, WPF, WinForms and Windows 10/11 apps. WinPin finds the real caption buttons with
 UI Automation and the window's own hit-testing, so it lines up with custom title bars too, and
-moves aside when an app has its own buttons next to minimize (VS Code, Firefox, Teams).
+moves aside when an app has its own buttons next to minimize (VS Code, Firefox, Teams, Outlook).
 Exclusive full-screen games and full-screen video are deliberately left alone.
 
 </details>
@@ -299,11 +299,14 @@ Remove-Item "$env:LOCALAPPDATA\Programs\WinPin" -Recurse -Force
   block of page content its hit-testing reports at the title bar's end (Obsidian). A title bar
   that exposes none of these gets the pin placed from the standard 46 px caption-button
   layout, which can be a few pixels off for non-standard bars.
-- **Apps with their own buttons beside the caption buttons** (VS Code, Firefox, Teams) get the
-  pin moved left to the nearest empty stretch of title bar, when the app reports which parts
-  of its title bar are buttons (through hit-testing or UI Automation). If there is no room
-  within a few cells, the pin stays next to minimize and covers the nearest app button
-  (exclude the app if that matters).
+- **Apps with their own buttons beside the caption buttons** (VS Code, Firefox, Teams,
+  Outlook, Figma) get the pin moved left to the nearest empty stretch of title bar. WinPin
+  learns where those buttons are from the app's hit-testing and UI Automation or, for title
+  bars drawn as web content that report neither (new Outlook, new Teams), from the window's
+  own pixels. Where no stretch within a few cells is wide enough, a narrower pin goes into
+  the nearest gap at least 30 px wide; failing that, the pin stays next to minimize and
+  covers the nearest app button (exclude the app if that matters). A busy picture behind the
+  title bar (some Outlook themes) can hide where the buttons are.
 - **Elevated targets** need WinPin to run elevated too.
 - **Exclusive full-screen** apps and games are intentionally not decorated.
 - **Pin state is not persisted** across restarts (a window handle from a previous session is
