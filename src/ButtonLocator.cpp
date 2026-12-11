@@ -12,6 +12,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -61,6 +62,10 @@ constexpr int kVisitBudget = 400;
 constexpr int kStripCells = 9;
 // How far the pin may slide left off an app's own title-bar controls, in cells.
 constexpr int kMaxShiftCells = 5;
+// Narrowest pin (logical px) that may be squeezed into a gap between an app's own title-bar
+// controls when no whole cell fits: the glyph plus a little room around it.
+constexpr int kMinNarrowCell = 30;
+constexpr UINT kPrintWindowRenderFullContent = 0x00000002; // PW_RENDERFULLCONTENT
 
 bool IsInteractiveControl(CONTROLTYPEID type) {
     switch (type) {
@@ -162,19 +167,32 @@ bool HitTestButton(HWND target, const RECT& frame, UINT dpi, int code, RECT& out
     return true;
 }
 
+// Where the pin cell ends up: moved this far left of its default place, and narrowed to
+// 'width' (0: as wide as the caption buttons).
+struct Slide {
+    int shift = 0;
+    int width = 0;
+};
+
 // Custom title bars put their own controls next to the caption buttons (VS Code's layout
-// toggles, Firefox's tab list). Such apps answer HTCLIENT over those controls and HTCAPTION
-// over empty title bar, and usually expose the controls through UIA as well. Slide the pin
-// cell left to the nearest stretch of title bar that is empty by both accounts, at most a few
-// cells, so it never sits on top of one of the app's own buttons.
+// toggles, Firefox's tab list, Outlook's and Teams' profile picture). Such apps answer
+// HTCLIENT over those controls and HTCAPTION over empty title bar, and usually expose the
+// controls through UIA as well. Slide the pin cell left to the nearest stretch of title bar
+// that is empty by both accounts, at most a few cells, so it never sits on top of one of the
+// app's own buttons. When no stretch is wide enough for a whole cell, the nearest gap between
+// controls that still fits a narrower pin (kMinNarrowCell) takes it instead.
 // useHitTest false: the window's hit-testing can't tell its controls from empty title bar
-// (it answers HTCLIENT everywhere), so only UIA's controls count.
-// Returns how far the cell moved (0 if it was already clear or nothing clear was found).
-int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vector<RECT>& controls, bool useHitTest) {
+// (it answers HTCLIENT everywhere), so only 'controls' count.
+// Returns no slide if the default cell is already clear or nothing clear was found.
+Slide ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vector<RECT>& controls, bool useHitTest) {
     const int w = cell.right - cell.left;
     const int y = (cell.top + cell.bottom) / 2;
     const int maxShift = dpi::Scale(46 * kMaxShiftCells, dpi);
-    const int xMin = cell.left - maxShift;
+    int xMin = cell.left - maxShift;
+    // Never past the window's own left edge.
+    RECT wr{};
+    if (GetWindowRect(target, &wr)) xMin = std::max<int>(xMin, wr.left + dpi::Scale(8, dpi));
+    if (xMin >= cell.left) return {};
 
     // App controls sharing the pin's row and lying left of the caption buttons.
     const int slack = dpi::Scale(4, dpi);
@@ -200,7 +218,7 @@ int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vect
         if (!blocked(x)) {
             if (useHitTest) {
                 int ht = HitTest(target, x, y);
-                if (ht == -1) return 0;
+                if (ht == -1) return {};
                 isFree = ht == HTCAPTION;
             } else {
                 isFree = true;
@@ -210,19 +228,127 @@ int ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::vect
         if (x == cell.left && free.size() == static_cast<size_t>(w)) {
             bool allFree = true;
             for (char f : free) allFree = allFree && f;
-            if (allFree) return 0; // default position is clear
+            if (allFree) return {}; // default position is clear
         }
     }
-    // First (rightmost) run of w consecutive free pixels.
+    // First (rightmost) run of w consecutive free pixels; meanwhile remember the first gap
+    // that fits a narrower pin. Index i is x = cell.right - 1 - i.
+    const int margin = dpi::Scale(2, dpi);
+    const int minW = std::min(w, dpi::Scale(kMinNarrowCell, dpi));
+    Slide narrow;
     int run = 0;
-    for (size_t i = 0; i < free.size(); ++i) {
-        run = free[i] ? run + 1 : 0;
-        if (run >= w) {
-            int newRight = cell.right - static_cast<int>(i) + w - 1;
-            return cell.right - newRight;
+    for (size_t i = 0; i <= free.size(); ++i) {
+        bool isFree = i < free.size() && free[i];
+        if (isFree) {
+            if (++run >= w) {
+                Slide s;
+                s.shift = static_cast<int>(i) - w + 1;
+                return s;
+            }
+            continue;
+        }
+        // A gap between controls ended at i - 1: [i - run, i - 1].
+        if (run > 0 && narrow.width == 0 && run - 2 * margin >= minW) {
+            narrow.shift = static_cast<int>(i) - run + margin;
+            narrow.width = run - 2 * margin;
+        }
+        run = 0;
+    }
+    return narrow;
+}
+
+// Apps that draw their whole title bar as web content (new Outlook, new Teams) answer
+// HTCLIENT over all of it and don't always expose their own title-bar buttons (profile
+// picture, bell, "...") through UI Automation. Their rendering of the window shows where those
+// are: whatever has edges in the pin's row. PrintWindow gives the window's own pixels, so
+// nothing on top of it (the pin included) gets in the way. Adds one rectangle per drawn item
+// found between xMin and the cell's right edge; adds nothing if the window can't be captured.
+void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, std::vector<RECT>& out,
+                          std::wstring* trace) {
+    RECT wr{};
+    if (!GetWindowRect(target, &wr)) return;
+    const int inset = dpi::Scale(2, dpi);
+    const int y0 = std::max<int>(cell.top + inset, wr.top + 1);
+    const int y1 = std::min<int>(cell.bottom - inset, wr.bottom);
+    const int x0 = std::max<int>(xMin, wr.left + 1);
+    const int x1 = std::min<int>(cell.right, wr.right);
+    if (y1 - y0 < 4 || x1 - x0 < 4) return;
+
+    const int bw = wr.right - wr.left, bh = y1 - wr.top;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = bw;
+    bi.bmiHeader.biHeight = -bh; // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = screen ? CreateCompatibleDC(screen) : nullptr;
+    HBITMAP bmp = mem ? CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    HGDIOBJ old = bmp ? SelectObject(mem, bmp) : nullptr;
+    // PW_RENDERFULLCONTENT: DirectComposition content (WebView2) too, not just GDI.
+    bool ok = bmp && bits && PrintWindow(target, mem, kPrintWindowRenderFullContent);
+    std::vector<int> ink;
+    if (ok) {
+        GdiFlush();
+        const auto* px = static_cast<const uint32_t*>(bits);
+        auto luma = [&](int x, int y) {
+            uint32_t p = px[static_cast<size_t>(y - wr.top) * bw + (x - wr.left)];
+            int b = p & 0xFF, g = (p >> 8) & 0xFF, r = (p >> 16) & 0xFF;
+            return (r * 2 + g * 5 + b) / 8;
+        };
+        // Edge pixels per column: a clear step to the pixel on the left or above. Smooth
+        // backgrounds (gradients, Mica) have none; icons, text and pictures have plenty.
+        constexpr int kEdge = 40;
+        ink.assign(static_cast<size_t>(x1 - x0), 0);
+        for (int yy = y0 + 1; yy < y1; ++yy) {
+            for (int x = x0 + 1; x < x1; ++x) {
+                int l = luma(x, yy);
+                if (std::abs(l - luma(x - 1, yy)) > kEdge || std::abs(l - luma(x, yy - 1)) > kEdge) {
+                    ++ink[static_cast<size_t>(x - x0)];
+                }
+            }
         }
     }
-    return 0;
+    if (old) SelectObject(mem, old);
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(nullptr, screen);
+    if (!ok) {
+        if (trace) *trace += L"drawn content: window could not be captured\n";
+        return;
+    }
+
+    // Columns with edges, a few pixels apart at most, make one item; an item with very few
+    // edge pixels is a speck (a star in a background picture), not a control.
+    const int bridge = dpi::Scale(4, dpi), pad = dpi::Scale(3, dpi);
+    constexpr int kMinItemInk = 16;
+    int start = -1, last = -1, total = 0;
+    auto flush = [&]() {
+        if (start < 0 || total < kMinItemInk) return;
+        RECT r{x0 + start - pad, cell.top, x0 + last + 1 + pad, cell.bottom};
+        out.push_back(r);
+        if (trace) {
+            wchar_t line[96];
+            swprintf_s(line, L"drawn content [%ld..%ld] ink %d\n", r.left, r.right, total);
+            *trace += line;
+        }
+    };
+    for (int i = 0; i < static_cast<int>(ink.size()); ++i) {
+        if (!ink[static_cast<size_t>(i)]) continue;
+        if (start >= 0 && i - last > bridge) {
+            flush();
+            start = -1;
+        }
+        if (start < 0) {
+            start = i;
+            total = 0;
+        }
+        last = i;
+        total += ink[static_cast<size_t>(i)];
+    }
+    flush();
 }
 
 // The caption button that overlaps 'around' most according to the window itself
@@ -419,6 +545,7 @@ struct Result {
     bool found = false;
     RECT minRect{};
     LONG shift = 0;
+    LONG width = 0; // pin cell narrowed to fit between an app's controls (0: as wide as minimize)
     double tookMs = 0;
     // The window moved or resized while it was being looked up: the answer (live screen
     // coordinates) can't be related to the frame, so it is thrown away and asked again.
@@ -495,9 +622,10 @@ struct Finder {
             bool reportsButtons = false, captionHost = false;
             std::vector<RECT> controls;
             r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, captionHost, controls);
-            if (r.found && (reportsButtons || captionHost)) {
-                RECT cell{2 * r.minRect.left - r.minRect.right, r.minRect.top, r.minRect.left, r.minRect.bottom};
-                r.shift = ShiftOffAppControls(q.target, cell, q.dpi, controls, reportsButtons);
+            if (r.found) {
+                Slide s = PlaceOffAppControls(q.target, q.dpi, r.minRect, reportsButtons, captionHost, controls);
+                r.shift = s.shift;
+                r.width = s.width;
             }
             RECT after = VisibleFrame(q.target);
             r.moved = !EqualRect(&before, &after);
@@ -519,7 +647,33 @@ struct Finder {
     // for this window can't be trusted).
     bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons, bool& captionHost,
                     std::vector<RECT>& controls, std::wstring* trace = nullptr);
+    // Where the pin goes next to the minimize button FindButton found, kept off the app's own
+    // title-bar controls (see ShiftOffAppControls).
+    Slide PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool reportsButtons, bool captionHost,
+                              std::vector<RECT>& controls, std::wstring* trace = nullptr);
 };
+
+Slide Finder::PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool reportsButtons, bool captionHost,
+                                  std::vector<RECT>& controls, std::wstring* trace) {
+    RECT cell{2 * minRect.left - minRect.right, minRect.top, minRect.left, minRect.bottom};
+    if (reportsButtons) return ShiftOffAppControls(target, cell, dpi, controls, true);
+    // The window doesn't report its caption buttons through hit-testing. If it calls the
+    // default cell empty title bar (HTCAPTION), it is a standard frame or one that tells its
+    // controls apart: leave the pin there. If the cell is the app's own drawing (HTCLIENT:
+    // new Outlook, or new Teams with its buttons in a child window), look at what it draws.
+    if (!CanHitTest(target)) {
+        // DPI-virtualized: neither hit-testing nor the window's own pixels line up with the
+        // screen. Only a caption-button host child can be kept off UIA's controls.
+        return captionHost ? ShiftOffAppControls(target, cell, dpi, controls, false) : Slide{};
+    }
+    if (!captionHost) {
+        int ht = HitTest(target, (cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2);
+        if (ht != HTCLIENT) return {};
+    }
+    const int xMin = cell.left - dpi::Scale(46 * kMaxShiftCells, dpi);
+    DrawnTitleBarContent(target, cell, dpi, xMin, controls, trace);
+    return ShiftOffAppControls(target, cell, dpi, controls, false);
+}
 
 bool Finder::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
                                        std::vector<RECT>* controls, std::wstring* trace) {
@@ -881,7 +1035,7 @@ void ButtonLocator::ForgetAll() {
 }
 
 void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zoomed, bool found, bool responsive,
-                          const RECT& foundMin, LONG shift, ULONGLONG now) {
+                          const RECT& foundMin, LONG shift, LONG width, ULONGLONG now) {
     LONG frameW = frame.right - frame.left, frameH = frame.bottom - frame.top;
     auto it = m_cache.find(target);
     if (!responsive && it != m_cache.end() && !it->second.provisional) {
@@ -912,7 +1066,7 @@ void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zo
     RECT minRect = found ? foundMin : GeometricMinimize(target, frame, dpiValue);
     // The pin is a real button cell: same size as minimize, immediately to its left with
     // no gap, exactly like the native caption buttons sit against each other.
-    LONG cellW = minRect.right - minRect.left;
+    LONG cellW = found && width > 0 ? width : minRect.right - minRect.left;
     Cached c;
     c.fromRightR = frame.right - minRect.left + shift;
     c.fromRightL = c.fromRightR + cellW;
@@ -969,12 +1123,12 @@ PinPosition ButtonLocator::Locate(HWND target) {
             m_worker->wake.notify_one();
         }
         if (it == m_cache.end()) {
-            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, now);
+            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, 0, now);
             it = m_cache.find(target);
             it->second.provisional = true;
         } else if (it->second.dpi != dpiValue || it->second.zoomed != zoomed) {
             // The cached offsets were measured for another DPI or state: estimate meanwhile.
-            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, now);
+            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, 0, now);
             it = m_cache.find(target);
             it->second.provisional = true;
         }
@@ -982,7 +1136,7 @@ PinPosition ButtonLocator::Locate(HWND target) {
         Result r;
         r.query = Query{target, frame, dpiValue, zoomed};
         m_finder->Run(r);
-        Store(target, frame, dpiValue, zoomed, r.found, r.responsive, r.minRect, r.shift, now);
+        Store(target, frame, dpiValue, zoomed, r.found, r.responsive, r.minRect, r.shift, r.width, now);
         it = m_cache.find(target);
     }
     if (it == m_cache.end()) return pos;
@@ -1005,12 +1159,12 @@ HWND ButtonLocator::OnResult(LPARAM lParam) {
     m_pending.erase(pending);
     if (!IsWindow(q.target)) return nullptr;
 
-    WP_TRACE(L"locate %p: %s frame [%ld,%ld %ldx%ld] dpi %u zoomed %d min [%ld,%ld %ldx%ld] shift %ld took %.1f ms",
+    WP_TRACE(L"locate %p: %s frame [%ld,%ld %ldx%ld] dpi %u zoomed %d min [%ld,%ld %ldx%ld] shift %ld width %ld took %.1f ms",
              q.target, r->moved ? L"window moved meanwhile, discarded" : r->found ? L"found" : (r->responsive ? L"not found, estimated" : L"app busy"),
              q.frame.left,
              q.frame.top, q.frame.right - q.frame.left, q.frame.bottom - q.frame.top, q.dpi, q.zoomed ? 1 : 0,
              r->minRect.left, r->minRect.top, r->minRect.right - r->minRect.left, r->minRect.bottom - r->minRect.top,
-             r->shift, r->tookMs);
+             r->shift, r->width, r->tookMs);
 
     if (r->moved) {
         // Measured against a frame that changed under it: look again shortly instead.
@@ -1024,7 +1178,7 @@ HWND ButtonLocator::OnResult(LPARAM lParam) {
 
     // The answer describes the window as it was when asked. If it has been resized, moved to
     // another DPI or maximized since, store it anyway (closer than an estimate) but look again.
-    Store(q.target, q.frame, q.dpi, q.zoomed, r->found, r->responsive, r->minRect, r->shift, GetTickCount64());
+    Store(q.target, q.frame, q.dpi, q.zoomed, r->found, r->responsive, r->minRect, r->shift, r->width, GetTickCount64());
     RECT now = VisibleFrame(q.target);
     bool stale = (now.right - now.left) != (q.frame.right - q.frame.left) ||
                  (now.bottom - now.top) != (q.frame.bottom - q.frame.top) ||
@@ -1052,6 +1206,8 @@ std::wstring ButtonLocator::Describe(HWND target) {
     std::vector<RECT> controls;
     bool ok = m_finder->FindButton(target, frame, dpiValue, minRect, reportsButtons, captionHost, controls, &out);
     if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
+    Slide slide;
+    if (ok) slide = m_finder->PlaceOffAppControls(target, dpiValue, minRect, reportsButtons, captionHost, controls, &out);
     for (const RECT& c : controls) {
         wchar_t line[128];
         swprintf_s(line, L"app control [%ld,%ld %ldx%ld]\n", c.left, c.top, c.right - c.left, c.bottom - c.top);
@@ -1059,6 +1215,8 @@ std::wstring ButtonLocator::Describe(HWND target) {
     }
     swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
+    out += head;
+    swprintf_s(head, L"slide %d width %d\n", slide.shift, slide.width);
     out += head;
     Forget(target);
     PinPosition p = Locate(target);
