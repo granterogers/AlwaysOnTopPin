@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.2.4
+
+- **New Teams:** the pin now lines up with Teams' own title-bar buttons instead of sitting
+  above them. Where WinPin has to estimate a drawn title bar's buttons, it sizes the pin to
+  the row the app draws its buttons in.
+
 ## v2.2.3
 
 - **New Teams:** the pin no longer lands on your profile picture there either. Teams' accessibility

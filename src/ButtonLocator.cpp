@@ -12,6 +12,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cwctype>
@@ -176,6 +177,7 @@ bool HitTestButton(HWND target, const RECT& frame, UINT dpi, int code, RECT& out
 struct Slide {
     int shift = 0;
     int width = 0;
+    int height = 0; // 0: as tall as the minimize button (or the estimate)
 };
 
 // Custom title bars put their own controls next to the caption buttons (VS Code's layout
@@ -268,8 +270,9 @@ Slide ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::ve
 // nothing on top of it (the pin included) gets in the way. Adds one rectangle per drawn item
 // found between xMin and the cell's right edge, looking down to scanBottom; adds nothing if the
 // window can't be captured.
+// inkTop/inkBottom: the rows the drawn items span (unchanged if none was found).
 void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, int scanBottom, std::vector<RECT>& out,
-                          std::wstring* trace) {
+                          int& inkTop, int& inkBottom, std::wstring* trace) {
     RECT wr{};
     if (!GetWindowRect(target, &wr)) return;
     const int inset = dpi::Scale(2, dpi);
@@ -294,7 +297,7 @@ void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, int
     HGDIOBJ old = bmp ? SelectObject(mem, bmp) : nullptr;
     // PW_RENDERFULLCONTENT: DirectComposition content (WebView2) too, not just GDI.
     bool ok = bmp && bits && PrintWindow(target, mem, kPrintWindowRenderFullContent);
-    std::vector<int> ink;
+    std::vector<int> ink, colTop, colBottom;
     if (ok) {
         GdiFlush();
         const auto* px = static_cast<const uint32_t*>(bits);
@@ -307,11 +310,16 @@ void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, int
         // backgrounds (gradients, Mica) have none; icons, text and pictures have plenty.
         constexpr int kEdge = 40;
         ink.assign(static_cast<size_t>(x1 - x0), 0);
+        colTop.assign(static_cast<size_t>(x1 - x0), y1);
+        colBottom.assign(static_cast<size_t>(x1 - x0), y0);
         for (int yy = y0 + 1; yy < y1; ++yy) {
             for (int x = x0 + 1; x < x1; ++x) {
                 int l = luma(x, yy);
                 if (std::abs(l - luma(x - 1, yy)) > kEdge || std::abs(l - luma(x, yy - 1)) > kEdge) {
-                    ++ink[static_cast<size_t>(x - x0)];
+                    size_t i = static_cast<size_t>(x - x0);
+                    ++ink[i];
+                    colTop[i] = std::min(colTop[i], yy - 1);
+                    colBottom[i] = std::max(colBottom[i], yy + 1);
                 }
             }
         }
@@ -334,6 +342,11 @@ void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, int
         if (start < 0 || total < kMinItemInk) return;
         RECT r{x0 + start - pad, cell.top, x0 + last + 1 + pad, cell.bottom};
         out.push_back(r);
+        for (int i = start; i <= last; ++i) {
+            if (!ink[static_cast<size_t>(i)]) continue;
+            inkTop = std::min(inkTop, colTop[static_cast<size_t>(i)]);
+            inkBottom = std::max(inkBottom, colBottom[static_cast<size_t>(i)]);
+        }
         if (trace) {
             wchar_t line[96];
             swprintf_s(line, L"drawn content [%ld..%ld] ink %d\n", r.left, r.right, total);
@@ -554,6 +567,7 @@ struct Result {
     RECT minRect{};
     LONG shift = 0;
     LONG width = 0; // pin cell narrowed to fit between an app's controls (0: as wide as minimize)
+    LONG height = 0; // pin cell made taller to line up with an app's drawn buttons (0: as minimize)
     double tookMs = 0;
     std::wstring detail; // what the lookup decided and why (only while tracing)
     // The window moved or resized while it was being looked up: the answer (live screen
@@ -639,6 +653,7 @@ struct Finder {
             Slide s = PlaceOffAppControls(q.target, q.dpi, cellMin, !r.found, reportsButtons, captionHost, controls, detail);
             r.shift = s.shift;
             r.width = s.width;
+            r.height = s.height;
             RECT after = VisibleFrame(q.target);
             r.moved = !EqualRect(&before, &after);
         }
@@ -688,8 +703,25 @@ Slide Finder::PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bo
     // (Teams: 48 px), with their items centred lower down.
     int scanBottom = cell.bottom;
     if (estimated) scanBottom = std::max<int>(scanBottom, cell.top + dpi::Scale(kEstimatedScanHeight, dpi));
-    DrawnTitleBarContent(target, cell, dpi, xMin, scanBottom, controls, trace);
-    return ShiftOffAppControls(target, cell, dpi, controls, false);
+    int inkTop = INT_MAX, inkBottom = INT_MIN;
+    DrawnTitleBarContent(target, cell, dpi, xMin, scanBottom, controls, inkTop, inkBottom, trace);
+    Slide slide = ShiftOffAppControls(target, cell, dpi, controls, false);
+    // An estimated cell is a standard caption's height, anchored at the top: on a taller drawn
+    // title bar the pin then sits above the app's own buttons. Make it tall enough to be
+    // centred on the row they're drawn in.
+    if (estimated && inkTop <= inkBottom) {
+        int centre = (inkTop + inkBottom) / 2;
+        int height = std::min<int>(2 * (centre - cell.top), dpi::Scale(72, dpi));
+        if (height > cell.bottom - cell.top) {
+            slide.height = height;
+            if (trace) {
+                wchar_t line[96];
+                swprintf_s(line, L"drawn items centred at y %d: pin cell %d tall\n", centre, height);
+                *trace += line;
+            }
+        }
+    }
+    return slide;
 }
 
 bool Finder::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& outMin,
@@ -1053,7 +1085,7 @@ void ButtonLocator::ForgetAll() {
 }
 
 void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zoomed, bool found, bool responsive,
-                          const RECT& foundMin, LONG shift, LONG width, ULONGLONG now) {
+                          const RECT& foundMin, LONG shift, LONG width, LONG height, ULONGLONG now) {
     LONG frameW = frame.right - frame.left, frameH = frame.bottom - frame.top;
     auto it = m_cache.find(target);
     if (!responsive && it != m_cache.end() && !it->second.provisional) {
@@ -1089,7 +1121,7 @@ void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zo
     c.fromRightR = frame.right - minRect.left + shift;
     c.fromRightL = c.fromRightR + cellW;
     c.fromTopT = minRect.top - frame.top;
-    c.fromTopB = minRect.bottom - frame.top;
+    c.fromTopB = height > 0 ? c.fromTopT + height : minRect.bottom - frame.top;
     c.frameW = frameW;
     c.frameH = frameH;
     c.dpi = dpiValue;
@@ -1143,12 +1175,12 @@ PinPosition ButtonLocator::Locate(HWND target) {
             m_worker->wake.notify_one();
         }
         if (it == m_cache.end()) {
-            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, 0, now);
+            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, 0, 0, now);
             it = m_cache.find(target);
             it->second.provisional = true;
         } else if (it->second.dpi != dpiValue || it->second.zoomed != zoomed) {
             // The cached offsets were measured for another DPI or state: estimate meanwhile.
-            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, 0, now);
+            Store(target, frame, dpiValue, zoomed, false, true, RECT{}, 0, 0, 0, now);
             it = m_cache.find(target);
             it->second.provisional = true;
         }
@@ -1156,7 +1188,7 @@ PinPosition ButtonLocator::Locate(HWND target) {
         Result r;
         r.query = Query{target, frame, dpiValue, zoomed};
         m_finder->Run(r);
-        Store(target, frame, dpiValue, zoomed, r.found, r.responsive, r.minRect, r.shift, r.width, now);
+        Store(target, frame, dpiValue, zoomed, r.found, r.responsive, r.minRect, r.shift, r.width, r.height, now);
         it = m_cache.find(target);
     }
     if (it == m_cache.end()) return pos;
@@ -1215,7 +1247,7 @@ HWND ButtonLocator::OnResult(LPARAM lParam) {
 
     // The answer describes the window as it was when asked. If it has been resized, moved to
     // another DPI or maximized since, store it anyway (closer than an estimate) but look again.
-    Store(q.target, q.frame, q.dpi, q.zoomed, r->found, r->responsive, r->minRect, r->shift, r->width, GetTickCount64());
+    Store(q.target, q.frame, q.dpi, q.zoomed, r->found, r->responsive, r->minRect, r->shift, r->width, r->height, GetTickCount64());
     RECT now = VisibleFrame(q.target);
     bool stale = (now.right - now.left) != (q.frame.right - q.frame.left) ||
                  (now.bottom - now.top) != (q.frame.bottom - q.frame.top) ||
@@ -1254,7 +1286,7 @@ std::wstring ButtonLocator::Describe(HWND target) {
     swprintf_s(head, L"locate %s min [%ld,%ld %ldx%ld]\n", ok ? L"ok" : L"failed", minRect.left, minRect.top,
                minRect.right - minRect.left, minRect.bottom - minRect.top);
     out += head;
-    swprintf_s(head, L"slide %d width %d\n", slide.shift, slide.width);
+    swprintf_s(head, L"slide %d width %d height %d\n", slide.shift, slide.width, slide.height);
     out += head;
     Forget(target);
     PinPosition p = Locate(target);

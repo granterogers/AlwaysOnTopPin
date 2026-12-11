@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.3**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.4**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -99,7 +99,10 @@ slide applies to the geometric estimate when nothing was found. After a lookup o
 gets stuck, its later lookups skip UIA (`Query::skipUia`, while `m_stuckCount` has it) until
 one finds nothing without it: signed-in Teams' UIA blocked every lookup on the owner's PC,
 which left it on the estimate for good (v2.2.2's fix never ran). With `WINPIN_TRACE`, each
-lookup also logs its decision lines (`locate ... details:`). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
+lookup also logs its decision lines (`locate ... details:`). An estimated cell is only a
+standard caption tall and top-anchored, so on a drawn bar it is made tall enough
+(`Slide::height`) to be centred on the rows the drawn items span (owner's Teams in v2.2.3:
+pin above the avatar and "..."). Tracking also listens for `EVENT_OBJECT_UNCLOAKED`: cloaked windows are ineligible, and
 Firefox / Store apps are shown cloaked and uncloaked later.
 Each pin and border is stacked directly above its target (`ZOrder`), re-asserted on reposition
 and on every foreground change, then every 40 ms for 1.2 s after it (apps that raise themselves
