@@ -66,6 +66,9 @@ constexpr int kMaxShiftCells = 5;
 // Narrowest pin (logical px) that may be squeezed into a gap between an app's own title-bar
 // controls when no whole cell fits: the glyph plus a little room around it.
 constexpr int kMinNarrowCell = 30;
+// How far down (logical px) to look for app-drawn title-bar items when the caption buttons
+// weren't found and the pin cell is only an estimate.
+constexpr int kEstimatedScanHeight = 40;
 constexpr UINT kPrintWindowRenderFullContent = 0x00000002; // PW_RENDERFULLCONTENT
 
 bool IsInteractiveControl(CONTROLTYPEID type) {
@@ -263,14 +266,15 @@ Slide ShiftOffAppControls(HWND target, const RECT& cell, UINT dpi, const std::ve
 // picture, bell, "...") through UI Automation. Their rendering of the window shows where those
 // are: whatever has edges in the pin's row. PrintWindow gives the window's own pixels, so
 // nothing on top of it (the pin included) gets in the way. Adds one rectangle per drawn item
-// found between xMin and the cell's right edge; adds nothing if the window can't be captured.
-void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, std::vector<RECT>& out,
+// found between xMin and the cell's right edge, looking down to scanBottom; adds nothing if the
+// window can't be captured.
+void DrawnTitleBarContent(HWND target, const RECT& cell, UINT dpi, int xMin, int scanBottom, std::vector<RECT>& out,
                           std::wstring* trace) {
     RECT wr{};
     if (!GetWindowRect(target, &wr)) return;
     const int inset = dpi::Scale(2, dpi);
     const int y0 = std::max<int>(cell.top + inset, wr.top + 1);
-    const int y1 = std::min<int>(cell.bottom - inset, wr.bottom);
+    const int y1 = std::min<int>(scanBottom - inset, wr.bottom);
     const int x0 = std::max<int>(xMin, wr.left + 1);
     const int x1 = std::min<int>(cell.right, wr.right);
     if (y1 - y0 < 4 || x1 - x0 < 4) return;
@@ -632,7 +636,7 @@ struct Finder {
             // Nothing found: the pin goes where standard caption buttons would put it, but on
             // a title bar the app draws itself that spot can still be one of its own buttons.
             RECT cellMin = r.found ? r.minRect : GeometricMinimize(q.target, q.frame, q.dpi);
-            Slide s = PlaceOffAppControls(q.target, q.dpi, cellMin, reportsButtons, captionHost, controls, detail);
+            Slide s = PlaceOffAppControls(q.target, q.dpi, cellMin, !r.found, reportsButtons, captionHost, controls, detail);
             r.shift = s.shift;
             r.width = s.width;
             RECT after = VisibleFrame(q.target);
@@ -657,12 +661,13 @@ struct Finder {
                     std::vector<RECT>& controls, std::wstring* trace = nullptr, bool skipUia = false);
     // Where the pin goes next to the minimize button FindButton found, kept off the app's own
     // title-bar controls (see ShiftOffAppControls).
-    Slide PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool reportsButtons, bool captionHost,
-                              std::vector<RECT>& controls, std::wstring* trace = nullptr);
+    // estimated: minRect is GeometricMinimize's guess (standard caption height), not found.
+    Slide PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool estimated, bool reportsButtons,
+                              bool captionHost, std::vector<RECT>& controls, std::wstring* trace = nullptr);
 };
 
-Slide Finder::PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool reportsButtons, bool captionHost,
-                                  std::vector<RECT>& controls, std::wstring* trace) {
+Slide Finder::PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool estimated, bool reportsButtons,
+                                  bool captionHost, std::vector<RECT>& controls, std::wstring* trace) {
     RECT cell{2 * minRect.left - minRect.right, minRect.top, minRect.left, minRect.bottom};
     if (reportsButtons) return ShiftOffAppControls(target, cell, dpi, controls, true);
     // The window doesn't report its caption buttons through hit-testing. If it calls the
@@ -679,7 +684,11 @@ Slide Finder::PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bo
         if (ht != HTCLIENT) return {};
     }
     const int xMin = cell.left - dpi::Scale(46 * kMaxShiftCells, dpi);
-    DrawnTitleBarContent(target, cell, dpi, xMin, controls, trace);
+    // An estimate is only as tall as a standard caption; drawn title bars are usually taller
+    // (Teams: 48 px), with their items centred lower down.
+    int scanBottom = cell.bottom;
+    if (estimated) scanBottom = std::max<int>(scanBottom, cell.top + dpi::Scale(kEstimatedScanHeight, dpi));
+    DrawnTitleBarContent(target, cell, dpi, xMin, scanBottom, controls, trace);
     return ShiftOffAppControls(target, cell, dpi, controls, false);
 }
 
@@ -1236,7 +1245,7 @@ std::wstring ButtonLocator::Describe(HWND target) {
     if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
     Slide slide;
     slide = m_finder->PlaceOffAppControls(target, dpiValue, ok ? minRect : GeometricMinimize(target, frame, dpiValue),
-                                          reportsButtons, captionHost, controls, &out);
+                                          !ok, reportsButtons, captionHost, controls, &out);
     for (const RECT& c : controls) {
         wchar_t line[128];
         swprintf_s(line, L"app control [%ld,%ld %ldx%ld]\n", c.left, c.top, c.right - c.left, c.bottom - c.top);
