@@ -1,7 +1,7 @@
 # Opens one throwaway test window of a given kind and runs its message loop until closed.
 # Windows PowerShell 5.1:  powershell.exe -NoProfile -File TestWindow.ps1 -Kind light -Title "..."
 param(
-    [ValidateSet('light', 'dark', 'dialog', 'toolwindow', 'nomax', 'wpf', 'blocker', 'unaware', 'maximized', 'webhost', 'webuia')]
+    [ValidateSet('light', 'dark', 'dialog', 'toolwindow', 'nomax', 'wpf', 'blocker', 'unaware', 'maximized', 'webhost', 'webuia', 'webdrawn')]
     [string]$Kind = 'light',
     [string]$Title = 'WinPin test window'
 )
@@ -40,6 +40,7 @@ if ($Kind -like 'web*') {
     # title-bar items (bell, "...", profile picture) are only pixels, invisible to UI Automation.
     #   webhost: caption buttons in a child window flush top-right (new Teams).
     #   webuia:  caption buttons are child buttons UIA reports as Minimize/Maximize/Close.
+    #   webdrawn: caption buttons drawn too, nothing to find them by (WinPin has to estimate).
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
 using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Windows.Forms;
 using System.Runtime.InteropServices;
@@ -49,17 +50,17 @@ public class WebTitleForm : Form {
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
     static readonly Color Bar = Color.FromArgb(24, 26, 38), Ink = Color.FromArgb(225, 225, 230);
-    readonly bool host;
+    readonly bool host, drawn;
     Control capHost; Button bMin, bMax, bClose;
-    public WebTitleForm(bool host) {
-        this.host = host;
+    public WebTitleForm(string kind) {
+        host = kind == "webhost"; drawn = kind == "webdrawn";
         DoubleBuffered = true;
         BackColor = Color.FromArgb(40, 40, 48);
         if (host) {
             var p = new Panel(); p.BackColor = Bar;
             p.Paint += (s, e) => PaintGlyphs(e.Graphics, 0, CellW);
             capHost = p; Controls.Add(p);
-        } else {
+        } else if (!drawn) {
             bMin = Btn("Minimize", 0); bMax = Btn("Maximize", 1); bClose = Btn("Close", 2);
         }
         Resize += (s, e) => { DoLayout(); Invalidate(); };
@@ -76,7 +77,7 @@ public class WebTitleForm : Form {
     void DoLayout() {
         int W = ClientSize.Width;
         if (host) { capHost.SetBounds(W - 3 * CellW, 0, 3 * CellW, TitleH); capHost.Invalidate(); }
-        else {
+        else if (!drawn) {
             bMin.SetBounds(W - 3 * CellW, 0, CellW, TitleH); bMax.SetBounds(W - 2 * CellW, 0, CellW, TitleH);
             bClose.SetBounds(W - CellW, 0, CellW, TitleH);
         }
@@ -111,6 +112,7 @@ public class WebTitleForm : Form {
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         int W = ClientSize.Width, th = TitleH, cy = th / 2;
         using (var b = new SolidBrush(Bar)) g.FillRectangle(b, 0, 0, W, th);
+        if (drawn) PaintGlyphs(g, W - 3 * CellW, CellW);
         // From the caption buttons leftwards: profile picture, "...", bell, with gaps too
         // narrow for a pin between them.
         int d = S(32), ax = W - 3 * CellW - S(14) - d;
@@ -130,7 +132,7 @@ public class WebTitleForm : Form {
     }
 }
 '@
-    $f = New-Object WebTitleForm ($Kind -eq 'webhost')
+    $f = New-Object WebTitleForm $Kind
     $f.Text = $Title
     $f.StartPosition = 'Manual'
     $f.Location = New-Object System.Drawing.Point(40, 40)

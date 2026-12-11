@@ -26,7 +26,7 @@ void Log(const wchar_t* fmt, ...) {
     if (g_file == INVALID_HANDLE_VALUE) return;
     SYSTEMTIME st;
     GetLocalTime(&st);
-    wchar_t line[1024];
+    wchar_t line[4096];
     int head = swprintf_s(line, L"%02u:%02u:%02u.%03u ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
     if (head < 0) head = 0;
     va_list args;
