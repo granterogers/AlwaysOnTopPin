@@ -55,7 +55,13 @@ function Start-PinMe($title, $x) {
     return [H]::WaitFind('pinme', [regex]::Escape($title), $null, 20000)
 }
 
-function Hotkey() {
+function Hotkey($target) {
+    # Ctrl+Win+T acts on the foreground window: make sure it is the window under test (on CI
+    # runners, first-run windows such as a WSL terminal can pop up and take the focus).
+    if ($target) {
+        for ($i = 0; $i -lt 5 -and -not [H]::IsForeground($target); $i++) { [H]::Activate($target); Start-Sleep -Milliseconds 300 }
+        if (-not [H]::IsForeground($target)) { $fg = [H]::GetForegroundWindow(); Log "    could not bring the test window to the front: $([H]::ClassOf($fg)) '$([H]::TitleOf($fg))'" }
+    }
     # Ctrl+Win+T
     [H]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero); [H]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 40
@@ -123,10 +129,10 @@ Check 'shortcut: test window found' ($a -ne [IntPtr]::Zero)
 [H]::Activate($a); Start-Sleep 1
 Check 'shortcut: window has a pin' ((WaitPin $a).Right -gt 0)
 Check 'shortcut: starts unpinned' (-not [H]::IsTopmost($a))
-Hotkey
+Hotkey $a
 Check 'shortcut: Ctrl+Win+T pins the active window' (WaitTopmost $a $true) "topmost=$([H]::IsTopmost($a))"
 Shot '01-shortcut-pinned'
-Hotkey
+Hotkey $a
 Check 'shortcut: Ctrl+Win+T again unpins it' (WaitTopmost $a $false) "topmost=$([H]::IsTopmost($a))"
 
 # A window WinPin doesn't decorate (no caption) can still be pinned from the keyboard.
@@ -137,9 +143,9 @@ if ($b -ne [IntPtr]::Zero) {
     [void][H]::SetWindowLongPtr($b, -16, [IntPtr]$style)
     [void][H]::SetWindowPos($b, [IntPtr]::Zero, 0, 0, 0, 0, 0x0027)
     [H]::Activate($b); Start-Sleep 1
-    Hotkey
+    Hotkey $b
     Check 'shortcut: pins a window without a pin' (WaitTopmost $b $true) "topmost=$([H]::IsTopmost($b))"
-    Hotkey
+    Hotkey $b
     Check 'shortcut: and unpins it' (WaitTopmost $b $false)
     Stop-Process -Id ([H]::PidOf($b)) -Force -ErrorAction SilentlyContinue
 }
@@ -152,7 +158,7 @@ Shot '02-right-click'
 Check 'right-click: opens no menu' (-not (Menu-Visible))
 Check 'right-click: leaves the window unpinned' (-not [H]::IsTopmost($a))
 Check 'right-click: pin still shown' ((WaitPin $a).Right -gt 0)
-Hotkey
+Hotkey $a
 Check 'right-click: (pinned with Ctrl+Win+T)' (WaitTopmost $a $true)
 Check 'right-click: on a pinned window''s pin' (Right-Click-Pin $a)
 Check 'right-click: opens no menu when pinned' (-not (Menu-Visible))
@@ -181,7 +187,7 @@ Set-ItemProperty 'HKCU:\Software\WinPin' -Name Hotkey -Value 0 -Type DWord
 Stop-WinPin
 $winpin = Start-WinPin
 [H]::Activate($e); Start-Sleep 1
-Hotkey
+Hotkey $e
 Check 'shortcut: off in settings, Ctrl+Win+T does nothing' (-not [H]::IsTopmost($e))
 
 # ---------------------------------------------------------------- done

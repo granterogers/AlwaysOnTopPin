@@ -72,7 +72,7 @@ private:
     };
 
     void Store(HWND target, const RECT& frame, UINT dpi, bool zoomed, bool found, bool responsive,
-               const RECT& minRect, LONG shift, ULONGLONG now);
+               const RECT& minRect, LONG shift, LONG width, ULONGLONG now);
     void StartWorker();
 
     std::unique_ptr<locator_detail::Finder> m_finder; // inline mode

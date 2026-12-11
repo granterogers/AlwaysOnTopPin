@@ -7,7 +7,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The release version. The release workflow publishes v<this> when it changes on main, and
 # the built-in updater compares it with the latest GitHub release.
-project(WinPin VERSION 2.2.1 LANGUAGES CXX RC)
+project(WinPin VERSION 2.2.2 LANGUAGES CXX RC)
 
 # Test-only knobs for the updater test (tests/update): an "older" version to start from, and
 # environment overrides for the release URL and check timing. Never set for release builds.
@@ -104,5 +104,5 @@ option(WINPIN_BUILD_PROBE "Build WinPinProbe.exe (UI-test diagnostics)" OFF)
 if(WINPIN_BUILD_PROBE)
     add_executable(WinPinProbe tests/probe/probe.cpp src/ButtonLocator.cpp src/dpi_utils.cpp src/Trace.cpp)
     target_include_directories(WinPinProbe PRIVATE src)
-    target_link_libraries(WinPinProbe PRIVATE user32 ole32 oleaut32 uuid uiautomationcore dwmapi shcore advapi32)
+    target_link_libraries(WinPinProbe PRIVATE user32 gdi32 ole32 oleaut32 uuid uiautomationcore dwmapi shcore advapi32)
 endif()
