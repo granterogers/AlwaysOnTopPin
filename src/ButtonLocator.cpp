@@ -14,6 +14,7 @@
 #include <thread>
 #include <cstdint>
 #include <cstdio>
+#include <cwctype>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -538,6 +539,9 @@ struct Query {
     RECT frame{};
     UINT dpi = 0;
     bool zoomed = false;
+    // An earlier lookup of this window got stuck in UI Automation (new Teams' can block for
+    // minutes): find the buttons without it this time.
+    bool skipUia = false;
 };
 struct Result {
     Query query;
@@ -547,6 +551,7 @@ struct Result {
     LONG shift = 0;
     LONG width = 0; // pin cell narrowed to fit between an app's controls (0: as wide as minimize)
     double tookMs = 0;
+    std::wstring detail; // what the lookup decided and why (only while tracing)
     // The window moved or resized while it was being looked up: the answer (live screen
     // coordinates) can't be related to the frame, so it is thrown away and asked again.
     bool moved = false;
@@ -621,12 +626,15 @@ struct Finder {
             if (before.right > before.left && before.bottom > before.top) r.query.frame = before;
             bool reportsButtons = false, captionHost = false;
             std::vector<RECT> controls;
-            r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, captionHost, controls);
-            if (r.found) {
-                Slide s = PlaceOffAppControls(q.target, q.dpi, r.minRect, reportsButtons, captionHost, controls);
-                r.shift = s.shift;
-                r.width = s.width;
-            }
+            std::wstring* detail = trace::Enabled() ? &r.detail : nullptr;
+            r.found = FindButton(q.target, q.frame, q.dpi, r.minRect, reportsButtons, captionHost, controls, detail,
+                                 q.skipUia);
+            // Nothing found: the pin goes where standard caption buttons would put it, but on
+            // a title bar the app draws itself that spot can still be one of its own buttons.
+            RECT cellMin = r.found ? r.minRect : GeometricMinimize(q.target, q.frame, q.dpi);
+            Slide s = PlaceOffAppControls(q.target, q.dpi, cellMin, reportsButtons, captionHost, controls, detail);
+            r.shift = s.shift;
+            r.width = s.width;
             RECT after = VisibleFrame(q.target);
             r.moved = !EqualRect(&before, &after);
         }
@@ -646,7 +654,7 @@ struct Finder {
     // controls: the app's own title-bar controls according to UIA (empty when UIA's bounds
     // for this window can't be trusted).
     bool FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons, bool& captionHost,
-                    std::vector<RECT>& controls, std::wstring* trace = nullptr);
+                    std::vector<RECT>& controls, std::wstring* trace = nullptr, bool skipUia = false);
     // Where the pin goes next to the minimize button FindButton found, kept off the app's own
     // title-bar controls (see ShiftOffAppControls).
     Slide PlaceOffAppControls(HWND target, UINT dpi, const RECT& minRect, bool reportsButtons, bool captionHost,
@@ -817,12 +825,13 @@ bool Finder::FindMinimizeViaUia(HWND target, const RECT& frame, UINT dpi, RECT& 
 }
 
 bool Finder::FindButton(HWND target, const RECT& frame, UINT dpi, RECT& outMin, bool& reportsButtons,
-                               bool& captionHost, std::vector<RECT>& controls, std::wstring* trace) {
+                               bool& captionHost, std::vector<RECT>& controls, std::wstring* trace, bool skipUia) {
     reportsButtons = false;
     captionHost = false;
     controls.clear();
     RECT uiaRect{};
-    bool uiaOk = FindMinimizeViaUia(target, frame, dpi, uiaRect, &controls, trace);
+    if (skipUia && trace) *trace += L"skipping UI Automation (an earlier lookup got stuck in it)\n";
+    bool uiaOk = !skipUia && FindMinimizeViaUia(target, frame, dpi, uiaRect, &controls, trace);
     bool hitTestable = CanHitTest(target);
 
     if (uiaOk) {
@@ -1066,7 +1075,7 @@ void ButtonLocator::Store(HWND target, const RECT& frame, UINT dpiValue, bool zo
     RECT minRect = found ? foundMin : GeometricMinimize(target, frame, dpiValue);
     // The pin is a real button cell: same size as minimize, immediately to its left with
     // no gap, exactly like the native caption buttons sit against each other.
-    LONG cellW = found && width > 0 ? width : minRect.right - minRect.left;
+    LONG cellW = width > 0 ? width : minRect.right - minRect.left;
     Cached c;
     c.fromRightR = frame.right - minRect.left + shift;
     c.fromRightL = c.fromRightR + cellW;
@@ -1119,7 +1128,9 @@ PinPosition ButtonLocator::Locate(HWND target) {
         if (!m_pending.count(target)) {
             m_pending[target] = now;
             std::lock_guard<std::mutex> lock(m_worker->mutex);
-            m_worker->queue.push_back(Query{target, frame, dpiValue, zoomed});
+            Query q{target, frame, dpiValue, zoomed};
+            q.skipUia = m_stuckCount.count(target) != 0;
+            m_worker->queue.push_back(q);
             m_worker->wake.notify_one();
         }
         if (it == m_cache.end()) {
@@ -1165,6 +1176,23 @@ HWND ButtonLocator::OnResult(LPARAM lParam) {
              q.frame.top, q.frame.right - q.frame.left, q.frame.bottom - q.frame.top, q.dpi, q.zoomed ? 1 : 0,
              r->minRect.left, r->minRect.top, r->minRect.right - r->minRect.left, r->minRect.bottom - r->minRect.top,
              r->shift, r->width, r->tookMs);
+    if (!r->detail.empty() && !r->moved) {
+        // The decisions, without the UIA walk's element-by-element lines.
+        std::wstring lines;
+        size_t start = 0;
+        while (start < r->detail.size()) {
+            size_t end = r->detail.find(L'\n', start);
+            if (end == std::wstring::npos) end = r->detail.size();
+            std::wstring line = r->detail.substr(start, end - start);
+            size_t first = line.find_first_not_of(L' ');
+            if (first != std::wstring::npos && !iswdigit(line[first])) lines += L"\n    " + line;
+            start = end + 1;
+        }
+        if (!lines.empty()) WP_TRACE(L"locate %p details:%s", q.target, lines.c_str());
+    }
+    // Found without UI Automation after it got stuck: keep going without it. Found nothing
+    // that way: give UI Automation another chance next time.
+    if (q.skipUia && r->responsive && !r->found) m_stuckCount.erase(q.target);
 
     if (r->moved) {
         // Measured against a frame that changed under it: look again shortly instead.
@@ -1207,7 +1235,8 @@ std::wstring ButtonLocator::Describe(HWND target) {
     bool ok = m_finder->FindButton(target, frame, dpiValue, minRect, reportsButtons, captionHost, controls, &out);
     if (reportsButtons) out += L"window reports caption buttons via hit-test\n";
     Slide slide;
-    if (ok) slide = m_finder->PlaceOffAppControls(target, dpiValue, minRect, reportsButtons, captionHost, controls, &out);
+    slide = m_finder->PlaceOffAppControls(target, dpiValue, ok ? minRect : GeometricMinimize(target, frame, dpiValue),
+                                          reportsButtons, captionHost, controls, &out);
     for (const RECT& c : controls) {
         wchar_t line[128];
         swprintf_s(line, L"app control [%ld,%ld %ldx%ld]\n", c.left, c.top, c.right - c.left, c.bottom - c.top);

@@ -121,6 +121,7 @@ $scenarios = @(
     @{ Name = 'vscode';          Launch = { Start-Process $code -ArgumentList @("--user-data-dir=$tmp\code", '--extensions-dir', "$tmp\codeext", '--disable-workspace-trust', '--new-window', $page) -PassThru }; Find = { [H]::WaitFind('Code', $null, $null, 40000) }; Prep = { param($h) Start-Sleep 5; [H]::Activate($h); [H]::Key(0x1B); Start-Sleep -Milliseconds 400; [H]::Key(0x1B); Start-Sleep 2 } }
     @{ Name = 'web-captionhost'; Launch = { TestWin webhost 'WinPin webhost' };     Find = { [H]::WaitFind('powershell', 'WinPin webhost', $null, 20000) } }
     @{ Name = 'web-uiabuttons';  Launch = { TestWin webuia 'WinPin webuia' };       Find = { [H]::WaitFind('powershell', 'WinPin webuia', $null, 20000) } }
+    @{ Name = 'web-drawnbuttons'; Launch = { TestWin webdrawn 'WinPin webdrawn' };  Find = { [H]::WaitFind('powershell', 'WinPin webdrawn', $null, 20000) } }
     @{ Name = 'terminal';        Launch = { Start-Process wt.exe -ArgumentList @('--title', 'WinPin terminal') -PassThru }; Find = { [H]::WaitFind('WindowsTerminal', $null, $null, 20000) } }
 )
 

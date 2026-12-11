@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.2.3
+
+- **New Teams:** the pin no longer lands on your profile picture there either. Teams' accessibility
+  interface can hang for minutes, and WinPin kept retrying it, so it never found Teams' buttons
+  and the v2.2.2 fix never kicked in. Once a window's lookup hangs, WinPin now finds the buttons
+  without it.
+- When WinPin can't find a window's buttons and has to estimate where they are, the pin still
+  moves off whatever the app draws in that spot.
+- With `WINPIN_TRACE` set, the log now says how each window's buttons were found and what was
+  in the pin's way.
+
 ## v2.2.2
 
 - **New Outlook and new Teams:** the pin no longer lands on your profile picture. These apps
