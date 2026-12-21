@@ -56,7 +56,9 @@ public static class PinMe {
 '@
 }
 function Start-PinMe($title, $x, $mode = '') {
-    Start-Process $pinme -ArgumentList @("`"$title`"", $x, $mode) -PassThru | Out-Null
+    $argv = @("`"$title`"", $x)
+    if ($mode) { $argv += $mode }
+    Start-Process $pinme -ArgumentList $argv -PassThru | Out-Null
     return [H]::WaitFind('pinme2', [regex]::Escape($title), $null, 20000)
 }
 
