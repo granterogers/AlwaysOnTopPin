@@ -34,13 +34,18 @@ function Shot($name) { [H]::Shot(0, 0, $screen.Width, $screen.Height, "$Out\$nam
 # A tiny WinForms app with its own executable name, so the test windows are easy to tell from
 # the runner's other windows (every test window of the UI harness is powershell.exe).
 $tmp = Join-Path $env:TEMP 'winpin-features'; New-Item -ItemType Directory -Force $tmp | Out-Null
-$pinme = "$tmp\pinme.exe"
+$pinme = "$tmp\pinme2.exe"
 if (-not (Test-Path $pinme)) {
     Add-Type -OutputAssembly $pinme -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
-using System; using System.Drawing; using System.Windows.Forms;
+using System; using System.Drawing; using System.Windows.Forms; using System.Runtime.InteropServices;
 public static class PinMe {
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
     [STAThread] public static void Main(string[] args) {
         var f = new Form();
+        // "raise": like some apps (Chromium-based ones among them), bring its own window back to
+        // the top of the z-order on every click, without any change of foreground window.
+        if (args.Length > 2 && args[2] == "raise")
+            f.MouseDown += (s, e) => SetWindowPos(f.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
         f.Text = args.Length > 0 ? args[0] : "pinme";
         f.StartPosition = FormStartPosition.Manual;
         f.Location = new Point(args.Length > 1 ? int.Parse(args[1]) : 100, 120);
@@ -50,9 +55,9 @@ public static class PinMe {
 }
 '@
 }
-function Start-PinMe($title, $x) {
-    Start-Process $pinme -ArgumentList @("`"$title`"", $x) -PassThru | Out-Null
-    return [H]::WaitFind('pinme', [regex]::Escape($title), $null, 20000)
+function Start-PinMe($title, $x, $mode = '') {
+    Start-Process $pinme -ArgumentList @("`"$title`"", $x, $mode) -PassThru | Out-Null
+    return [H]::WaitFind('pinme2', [regex]::Escape($title), $null, 20000)
 }
 
 function Hotkey($target) {
@@ -169,12 +174,30 @@ $p = WaitPin $a
 [H]::MoveMouse(10, $screen.Height - 300)
 Check 'right-click: a left click then still unpins' (WaitTopmost $a $false)
 
+# ---------------------------------------------------------------- clicks don't make the pin flicker
+# Clicking inside a window must leave its pin on screen the whole time, also when the app
+# brings its own window back to the top on a click (without the foreground changing).
+foreach ($mode in @('plain', 'raise')) {
+    $c = Start-PinMe "WinPin click test $mode" 40 $mode
+    if ($c -eq [IntPtr]::Zero) { Check "clicks ($mode): test window found" $false; continue }
+    [H]::Activate($c); Start-Sleep 1
+    $p = WaitPin $c
+    $ov = [H]::PinHwndFor($c)
+    if ($p.Right -le 0 -or $ov -eq [IntPtr]::Zero) { Check "clicks ($mode): window has a pin" $false; continue }
+    $f = [H]::Frame($c)
+    $report = [ClickWatch]::Run($c, $ov, $f.Left + 120, $f.Top + 150, 5, 700)
+    Set-Content "$Out\clicks-$mode.txt" $report
+    Log (($report -split "`n" | Select-Object -First 6) -join ' | ')
+    Check "clicks ($mode): pin stays on screen" ([ClickWatch]::LongestGapMs -le 40) "longest gap $([ClickWatch]::LongestGapMs) ms"
+    Stop-Process -Id ([H]::PidOf($c)) -Force -ErrorAction SilentlyContinue
+}
+
 # ---------------------------------------------------------------- settings left by v2.2.0
 # The v2.2.0 "Always Pin" list is removed at start-up and no longer pins anything.
-Get-Process pinme -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process pinme2 -ErrorAction SilentlyContinue | Stop-Process -Force
 Stop-WinPin
 New-Item 'HKCU:\Software\WinPin' -Force | Out-Null
-New-ItemProperty 'HKCU:\Software\WinPin' -Name AlwaysOnTopApps -PropertyType MultiString -Value @('pinme.exe') -Force | Out-Null
+New-ItemProperty 'HKCU:\Software\WinPin' -Name AlwaysOnTopApps -PropertyType MultiString -Value @('pinme2.exe') -Force | Out-Null
 $winpin = Start-WinPin
 $legacy = (Get-ItemProperty 'HKCU:\Software\WinPin' -Name AlwaysOnTopApps -ErrorAction SilentlyContinue).AlwaysOnTopApps
 Check 'legacy list: removed at start-up' ($null -eq $legacy) "AlwaysOnTopApps=$(@($legacy) -join ',')"
@@ -192,7 +215,7 @@ Check 'shortcut: off in settings, Ctrl+Win+T does nothing' (-not [H]::IsTopmost(
 
 # ---------------------------------------------------------------- done
 Check 'WinPin still running' (-not $winpin.HasExited)
-Get-Process pinme -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process pinme2 -ErrorAction SilentlyContinue | Stop-Process -Force
 Stop-WinPin
 Remove-Item 'HKCU:\Software\WinPin' -Recurse -Force -ErrorAction SilentlyContinue
 

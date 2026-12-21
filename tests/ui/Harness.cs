@@ -374,3 +374,85 @@ public static class H {
         }
     }
 }
+
+// ---------- pin steadiness around clicks ----------
+// Clicks inside a window and samples, every couple of milliseconds, whether its pin is still
+// the window under the pin's centre: 'V' on top, 'B' buried (shown but something is over it),
+// 'H' hidden. Also logs the WinEvents that fire for the window, its pin and the desktop, to
+// see what an app does when it is clicked.
+public static class ClickWatch {
+    delegate void WinEventDelegate(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventDelegate proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr w, l; public uint time; public int x, y; }
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint tid, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    static WinEventDelegate keep;
+
+    public static int LongestGapMs;
+    public static string Run(IntPtr target, IntPtr overlay, int clickX, int clickY, int clicks, int sampleMs) {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var events = new System.Collections.Generic.List<string>();
+        IntPtr desktop = GetDesktopWindow();
+        uint hookTid = 0;
+        var ready = new ManualResetEvent(false);
+        keep = (hook, ev, hwnd, idObject, idChild, thread, time) => {
+            if (hwnd == IntPtr.Zero) return;
+            string tag = null;
+            if (hwnd == target) tag = "target";
+            else if (hwnd == overlay) tag = "pin";
+            else if (hwnd == desktop) tag = "desktop";
+            else if (GetAncestor(hwnd, 2) == target) tag = "child:" + H.ClassOf(hwnd);
+            else if (ev == 3) tag = "other:" + H.ClassOf(hwnd) + " '" + H.TitleOf(hwnd) + "'";
+            if (tag == null || ev == 0x800B && tag.StartsWith("child")) return;
+            lock (events) { if (events.Count < 400) events.Add(string.Format("{0,6} ev=0x{1:X4} {2} obj={3}", sw.ElapsedMilliseconds, ev, tag, idObject)); }
+        };
+        var t = new Thread(() => {
+            hookTid = GetCurrentThreadId();
+            IntPtr h = SetWinEventHook(1, 0x7FFFFFFF, IntPtr.Zero, keep, 0, 0, 0);
+            ready.Set();
+            MSG m;
+            while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessage(ref m); }
+            UnhookWinEvent(h);
+        });
+        t.IsBackground = true; t.Start(); ready.WaitOne(3000);
+
+        var sb = new StringBuilder();
+        LongestGapMs = 0;
+        for (int i = 0; i < clicks; i++) {
+            H.RECT pr; H.GetWindowRect(overlay, out pr);
+            var pc = new H.POINT(); pc.X = (pr.Left + pr.Right) / 2; pc.Y = (pr.Top + pr.Bottom) / 2;
+            lock (events) events.Add(string.Format("{0,6} --- click {1} at {2},{3}", sw.ElapsedMilliseconds, i + 1, clickX, clickY));
+            H.SetCursorPos(clickX, clickY); Thread.Sleep(30);
+            long start = sw.ElapsedMilliseconds;
+            H.mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60); H.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            char last = ' '; long since = start, gapStart = -1; var runs = new StringBuilder();
+            while (sw.ElapsedMilliseconds - start < sampleMs) {
+                char s = !H.IsWindowVisible(overlay) ? 'H' : (H.WindowFromPoint(pc) == overlay ? 'V' : 'B');
+                long now = sw.ElapsedMilliseconds;
+                if (s != last) {
+                    if (last != ' ') runs.AppendFormat("{0}{1} ", last, now - since);
+                    if (s != 'V' && gapStart < 0) gapStart = now;
+                    if (s == 'V' && gapStart >= 0) { LongestGapMs = Math.Max(LongestGapMs, (int)(now - gapStart)); gapStart = -1; }
+                    last = s; since = now;
+                }
+                Thread.Sleep(2);
+            }
+            long end = sw.ElapsedMilliseconds;
+            runs.AppendFormat("{0}{1}", last, end - since);
+            if (gapStart >= 0) LongestGapMs = Math.Max(LongestGapMs, (int)(end - gapStart));
+            sb.AppendFormat("click {0}: {1}\n", i + 1, runs);
+            Thread.Sleep(300);
+        }
+        PostThreadMessage(hookTid, 0x0012, IntPtr.Zero, IntPtr.Zero);
+        t.Join(2000);
+        sb.AppendFormat("longest gap {0} ms\nevents:\n", LongestGapMs);
+        lock (events) foreach (var e in events) sb.AppendLine(e);
+        return sb.ToString();
+    }
+}
