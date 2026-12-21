@@ -28,6 +28,10 @@ constexpr unsigned kSweepEveryTicks = 4;
 // After a foreground change, re-check the pins' stacking this often, for this long.
 constexpr UINT kBurstIntervalMs = 40;
 constexpr ULONGLONG kBurstDurationMs = 1200;
+// A window that raises itself whenever the z-order changes would fight a pin put back above
+// it on every reorder; after this many immediate fixes in one second the rest wait for the
+// resync timer.
+constexpr unsigned kMaxReorderFixesPerSecond = 20;
 // A pin/unpin that didn't take is re-applied this often, at most this many times.
 constexpr UINT kToggleRetryMs = 50;
 constexpr unsigned kToggleRetries = 6;
@@ -85,6 +89,8 @@ void WindowTracker::Start(HWND msgWnd) {
                                         &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
     m_hookCloak = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
                                    &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
+    m_hookReorder = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr,
+                                     &WindowTracker::WinEventProcThunk, 0, 0, WINEVENT_OUTOFCONTEXT);
 
     RescanAll();
 }
@@ -97,6 +103,7 @@ void WindowTracker::Stop() {
     if (m_hookLocation) { UnhookWinEvent(m_hookLocation); m_hookLocation = nullptr; }
     if (m_hookForeground) { UnhookWinEvent(m_hookForeground); m_hookForeground = nullptr; }
     if (m_hookCloak) { UnhookWinEvent(m_hookCloak); m_hookCloak = nullptr; }
+    if (m_hookReorder) { UnhookWinEvent(m_hookReorder); m_hookReorder = nullptr; }
 
     m_tracked.clear();
     m_overlayHwnds.clear();
@@ -331,22 +338,43 @@ void WindowTracker::OnToggleRetry() {
     }
 }
 
+unsigned WindowTracker::FixStacking(const wchar_t* why, ULONGLONG elapsed) {
+    unsigned moved = 0;
+    for (auto& [hwnd, t] : m_tracked) {
+        if (!t.visible || !t.overlay->IsShown()) continue;
+        bool borderShown = t.border->IsShown();
+        if (zorder::StackAbove(t.overlay->Handle(), hwnd, borderShown ? t.border->Handle() : nullptr)) {
+            WP_TRACE(L"restack: pin of %p was not above its window %llu ms after %s", hwnd, elapsed, why);
+            ++moved;
+        }
+        if (borderShown) zorder::StackAbove(t.border->Handle(), hwnd, t.overlay->Handle());
+    }
+    return moved;
+}
+
 void WindowTracker::OnRestackBurst() {
     ULONGLONG elapsed = GetTickCount64() - m_burstStart;
-    if (m_enabled) {
-        for (auto& [hwnd, t] : m_tracked) {
-            if (!t.visible || !t.overlay->IsShown()) continue;
-            bool borderShown = t.border->IsShown();
-            if (zorder::StackAbove(t.overlay->Handle(), hwnd, borderShown ? t.border->Handle() : nullptr)) {
-                WP_TRACE(L"restack: pin of %p was not above its window %llu ms after the foreground change", hwnd, elapsed);
-            }
-            if (borderShown) zorder::StackAbove(t.border->Handle(), hwnd, t.overlay->Handle());
-        }
-    }
+    if (m_enabled) FixStacking(L"the foreground change", elapsed);
     if (elapsed >= kBurstDurationMs && m_burstTimer) {
         KillTimer(nullptr, m_burstTimer);
         m_burstTimer = 0;
     }
+}
+
+void WindowTracker::OnReorder() {
+    ULONGLONG now = GetTickCount64();
+    if (now - m_reorderWindowStart >= 1000) {
+        if (m_reorderFixes > kMaxReorderFixesPerSecond) {
+            WP_TRACE(L"reorder: %u z-order fixes in a second, held back to the resync timer", m_reorderFixes);
+        }
+        m_reorderWindowStart = now;
+        m_reorderFixes = 0;
+    }
+    if (m_reorderFixes >= kMaxReorderFixesPerSecond) {
+        ++m_reorderFixes; // counted so the trace above can report it
+        return;
+    }
+    m_reorderFixes += FixStacking(L"a z-order change", 0);
 }
 
 BOOL CALLBACK WindowTracker::EnumWindowsProcThunk(HWND hwnd, LPARAM lParam) {
@@ -406,6 +434,12 @@ void CALLBACK WindowTracker::WinEventProcThunk(HWINEVENTHOOK, DWORD event, HWND 
 
 void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild) {
     if (!m_enabled) return;
+    if (event == EVENT_OBJECT_REORDER) {
+        // Top-level z-order changes are reported against the desktop window; reorders of
+        // child windows inside an app (reported against their parent) don't matter here.
+        if (hwnd == GetDesktopWindow()) OnReorder();
+        return;
+    }
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) return;
     if (m_overlayHwnds.count(hwnd)) return; // ignore feedback from our own overlays moving
 
