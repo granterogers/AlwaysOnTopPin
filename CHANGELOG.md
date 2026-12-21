@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.2.5
+
+- **The pin no longer blinks when you click inside a window.** Some apps (WhatsApp, for one)
+  bring their own window to the front again on every click without Windows
+  switching windows, which hid the pin underneath for up to half a second. WinPin now notices
+  the moment a window moves to the front and puts the pin back straight away.
+
 ## v2.2.4
 
 - **New Teams:** the pin now lines up with Teams' own title-bar buttons instead of sitting

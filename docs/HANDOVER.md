@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.4**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.5**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -136,7 +136,15 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
    window above its target (entering the topmost band first when the target is topmost, because
    inserting after a topmost window alone doesn't promote a window). Activating a window raises it
    over its pin until the foreground event restacks — an unavoidable few-ms flicker.
-   `UpdateLayeredWindow` never changes z-order.
+   `UpdateLayeredWindow` never changes z-order. Apps that raise their own window on a click
+   (`SetWindowPos(HWND_TOP)`, no foreground change: WhatsApp, a 300-400 ms blink before
+   v2.2.5) are caught by `EVENT_OBJECT_REORDER`, which Windows reports against the desktop
+   window (`OBJID_CLIENT`) for every top-level z-order change: `OnReorder` runs
+   `FixStacking` straight away. WinPin's own restacking fires that event too, but by then every
+   pin is in place and `StackAbove` does nothing, so there's no loop; a window that re-raises
+   itself on every reorder is capped at 20 fixes a second. The click check is
+   `ClickWatch` in `tests/ui/Harness.cs` (feature test "clicks (plain|raise)", app test
+   `clicks.txt` / `clickGapMs`).
 3. **`WIN32_LEAN_AND_MEAN` strips headers** — include `<objbase.h>`/`<oleauto.h>` before
    `<uiautomation.h>`, and `<shellapi.h>` for the tray.
 4. **`GetWindowRect` includes the invisible resize border.** Use

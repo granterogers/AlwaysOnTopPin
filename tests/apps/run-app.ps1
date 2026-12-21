@@ -152,6 +152,17 @@ if ($main) {
     [H]::Place($main, 200, 120, 1300, 820); [H]::Activate($main); Start-Sleep 4
     [H]::MoveMouse(10, $screen.Height - 300); Start-Sleep 3
     Capture 'placed'
+    # Clicks inside the app (near its bottom-left corner, usually empty) must not make the pin
+    # flicker: some apps bring their window back to the top of the z-order on every click.
+    $ov = [H]::PinHwndFor($main)
+    if ($ov -ne [IntPtr]::Zero) {
+        $f = [H]::Frame($main)
+        $rep = [ClickWatch]::Run($main, $ov, $f.Left + 40, $f.Bottom - 40, 3, 1200)
+        Set-Content "$Out\clicks.txt" $rep
+        Log "clicks inside the window: $(($rep -split "`n" | Select-Object -First 4) -join ' | ')"
+        $verdict.clickGapMs = [ClickWatch]::LongestGapMs
+        [H]::MoveMouse(10, $screen.Height - 300); Start-Sleep 1
+    }
     $pin = [H]::PinFor($main)
     if ($pin.Right -gt 0) {
         $cx = [int](($pin.Left + $pin.Right) / 2); $cy = [int](($pin.Top + $pin.Bottom) / 2)

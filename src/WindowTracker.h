@@ -86,6 +86,13 @@ private:
 
     void StartRestackBurst();
     void OnRestackBurst();
+    // Puts every shown pin (and border) directly above its window again if something came
+    // between them; returns how many pins had to move. why names the cause in the trace.
+    unsigned FixStacking(const wchar_t* why, ULONGLONG elapsed);
+    // A top-level window changed place in the z-order (EVENT_OBJECT_REORDER on the desktop):
+    // apps such as WhatsApp raise their own window when it is clicked, which buries its pin
+    // without any foreground change, so the pin is put back on top at once.
+    void OnReorder();
     static void CALLBACK RestackBurstProc(HWND, UINT, UINT_PTR, DWORD);
 
     // Re-applies a pin/unpin that Windows reported done but didn't apply (seen while another
@@ -106,10 +113,13 @@ private:
     HWINEVENTHOOK m_hookLocation = nullptr;
     HWINEVENTHOOK m_hookForeground = nullptr;
     HWINEVENTHOOK m_hookCloak = nullptr;
+    HWINEVENTHOOK m_hookReorder = nullptr;
 
     HWND m_foreground = nullptr;
     UINT_PTR m_burstTimer = 0;
     ULONGLONG m_burstStart = 0;
+    ULONGLONG m_reorderWindowStart = 0;
+    unsigned m_reorderFixes = 0;
     UINT_PTR m_retryTimer = 0;
     HWND m_retryHwnd = nullptr;
     bool m_retryWantPinned = false;
