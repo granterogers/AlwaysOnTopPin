@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: granterogers.WinPin
-PackageVersion: 2.2.6
+PackageVersion: 2.2.7
 PackageLocale: en-GB
 Publisher: Grant Rogers
 PublisherUrl: https://github.com/granterogers
@@ -21,6 +21,6 @@ Tags:
 - topmost
 - utility
 - window-management
-ReleaseNotesUrl: https://github.com/granterogers/AlwaysOnTopPin/releases/tag/v2.2.6
+ReleaseNotesUrl: https://github.com/granterogers/AlwaysOnTopPin/releases/tag/v2.2.7
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

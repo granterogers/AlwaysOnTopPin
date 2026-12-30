@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: granterogers.WinPin
+PackageVersion: 2.2.7
+MinimumOSVersion: 10.0.17763.0
+InstallerType: portable
+Commands:
+- winpin
+UpgradeBehavior: install
+ReleaseDate: 2026-12-30
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/granterogers/AlwaysOnTopPin/releases/download/v2.2.7/WinPin.exe
+  InstallerSha256: E6FFBF6A44BC9D3219FD8201E4377E720493FB309791ED14FE7CCF186C7888A0
+- Architecture: arm64
+  InstallerUrl: https://github.com/granterogers/AlwaysOnTopPin/releases/download/v2.2.7/WinPin-arm64.exe
+  InstallerSha256: AC4011CAFC45ABEB9C4CFFED1C5A285850368E487E6BEAA4390EF81D78BAA77C
+ManifestType: installer
+ManifestVersion: 1.28.0
