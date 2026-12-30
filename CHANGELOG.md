@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.2.7
+
+- **Ready for winget.** WinPin can now be installed with `winget install granterogers.WinPin`
+  (once Microsoft approves the listing). When winget starts WinPin through its `winpin`
+  command, WinPin now updates the real file in winget's folder rather than the shortcut winget
+  creates.
+
 ## v2.2.6
 
 - **New windows always open unpinned.** Only you pin windows. Some apps hide a window when you

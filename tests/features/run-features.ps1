@@ -271,6 +271,22 @@ $winpin = Start-WinPin
 Hotkey $e
 Check 'shortcut: off in settings, Ctrl+Win+T does nothing' (-not [H]::IsTopmost($e))
 
+# ---------------------------------------------------------------- started through a link
+# winget starts WinPin through a symbolic link in its Links folder; the updater must work on
+# the real file, not the link.
+Stop-WinPin
+$linkDir = "$tmp\links"; New-Item -ItemType Directory -Force $linkDir | Out-Null
+$lnk = "$linkDir\winpin.exe"; Remove-Item $lnk -Force -ErrorAction SilentlyContinue
+New-Item -ItemType SymbolicLink -Path $lnk -Target $Exe | Out-Null
+$env:WINPIN_TRACE = "$Out\trace-link.txt"
+$psi = New-Object System.Diagnostics.ProcessStartInfo $lnk
+$psi.UseShellExecute = $false
+$winpin = [System.Diagnostics.Process]::Start($psi)
+Start-Sleep 3
+$exeLine = Select-String -Path "$Out\trace-link.txt" -Pattern 'exe: ' -ErrorAction SilentlyContinue | Select-Object -First 1
+Check 'link: the updater uses the real file' ($exeLine -and $exeLine.Line -like "*exe: $Exe") "$(if ($exeLine) { $exeLine.Line } else { 'no exe line in the trace' })"
+$env:WINPIN_TRACE = "$Out\trace.txt"
+
 # ---------------------------------------------------------------- done
 Check 'WinPin still running' (-not $winpin.HasExited)
 Get-Process pinme2 -ErrorAction SilentlyContinue | Stop-Process -Force

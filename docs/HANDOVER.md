@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.6**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.7**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 

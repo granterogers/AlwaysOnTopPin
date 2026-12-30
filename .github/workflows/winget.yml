@@ -79,7 +79,7 @@ jobs:
             "WinPin running from $($p[0].Path)"
             $p | Stop-Process -Force
             Start-Sleep 1
-            $code = Winget @('uninstall', '--manifest', $dir, '--disable-interactivity')
+            $code = Winget @('uninstall', '--manifest', $dir, '--accept-source-agreements', '--disable-interactivity')
             if (-not ($wgOut -match 'Successfully uninstalled')) { throw "winget uninstall failed ($code)" }
             if (Test-Path $link) { throw 'winpin command left behind after uninstall' }
             "-- all good"
