@@ -66,8 +66,13 @@ jobs:
             $link = "$env:LOCALAPPDATA\Microsoft\WinGet\Links\winpin.exe"
             "-- checking $link"
             if (-not (Test-Path $link)) { throw 'winget did not create the winpin command' }
+            $target = (Get-Item $link).Target
+            "-- winpin -> $target; streams: $((Get-Item $target -Stream * | ForEach-Object Stream) -join ', ')"
+            # Start it the way typing `winpin` in a terminal does (CreateProcess, no shell prompt).
             "-- starting winpin"
-            Start-Process $link
+            $psi = New-Object System.Diagnostics.ProcessStartInfo $link
+            $psi.UseShellExecute = $false
+            $null = [System.Diagnostics.Process]::Start($psi)
             Start-Sleep 5
             $p = Get-Process WinPin -ErrorAction SilentlyContinue
             if (-not $p) { throw 'WinPin is not running after `winpin`' }
