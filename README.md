@@ -235,8 +235,10 @@ Exclusive full-screen games and full-screen video are deliberately left alone.
 
 <br>
 
-Not across restarts: a pinned window stays pinned while it's open (and across WinPin updates),
-but windows get new identities when they're reopened.
+No, on purpose: only you pin windows. A pinned window stays pinned while it's open (and across
+WinPin updates), and every window that opens later starts unpinned, even if the app brings back
+a window that was pinned before or makes it always-on-top by itself. The one exception is a
+dialog of a pinned window: Windows keeps it above its window, so it is on top too.
 
 </details>
 
@@ -309,8 +311,9 @@ Remove-Item "$env:LOCALAPPDATA\Programs\WinPin" -Recurse -Force
   title bar (some Outlook themes) can hide where the buttons are.
 - **Elevated targets** need WinPin to run elevated too.
 - **Exclusive full-screen** apps and games are intentionally not decorated.
-- **Pin state is not persisted** across restarts (a window handle from a previous session is
-  meaningless); only the exclusion list and the shortcut switch persist.
+- **Pin state is not persisted**: every window that opens while WinPin runs starts unpinned,
+  including one an app opens always-on-top by itself (that app setting is undone for a window
+  with a pin; pin it again by hand). Only the exclusion list and the shortcut switch persist.
 - **Icon font dependency**: the glyph comes from *Segoe Fluent Icons* (Windows 11) or *Segoe MDL2
   Assets* (Windows 10), which ship with Windows.
 

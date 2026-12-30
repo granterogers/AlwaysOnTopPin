@@ -69,6 +69,17 @@ private:
     void RepositionOverlay(HWND hwnd);
     void ToggleWindow(HWND hwnd);
 
+    // Only the owner pins windows. A window that opens while WinPin runs starts out normal,
+    // even if it comes up always-on-top: apps that hide a window on close and show the same
+    // one again later bring back its old topmost state, and some apps restore their own. For
+    // a few seconds after a window appears, WinPin takes that state off again, unless the
+    // owner pinned it meanwhile or it belongs to a window that is itself on top (a dialog of a
+    // pinned window has to stay above it). Windows open when WinPin starts are left alone, so
+    // an update or restart unpins nothing.
+    void NoteShown(HWND hwnd);
+    void UnpinIfNew(HWND hwnd);
+    void UnpinNewWindows();
+
     // Safety net for missed WinEvents (they are dropped when a burst outruns the queue, and
     // apps can show or destroy windows in ways that don't raise them): forgets windows that
     // no longer exist, picks up visible eligible windows that aren't tracked, and shows pins
@@ -107,6 +118,8 @@ private:
 
     std::unordered_map<HWND, Tracked> m_tracked;
     std::unordered_set<HWND> m_overlayHwnds;
+    std::unordered_map<HWND, ULONGLONG> m_appeared; // top-level windows shown since start -> when
+    std::unordered_map<HWND, ULONGLONG> m_hiddenAt; // tracked windows hidden -> when
 
     HWINEVENTHOOK m_hookLifecycle = nullptr;
     HWINEVENTHOOK m_hookMinimize = nullptr;

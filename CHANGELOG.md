@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.2.6
+
+- **New windows always open unpinned.** Only you pin windows. Some apps hide a window when you
+  close it and show the same one again when you open "a new one", which brought back the pin
+  from before; others make a window always-on-top by themselves. WinPin now takes that off any
+  window that opens while it runs. Windows you pinned stay pinned, also through a WinPin update,
+  and a dialog of a pinned window still opens above it (Windows requires that).
+
 ## v2.2.5
 
 - **The pin no longer blinks when you click inside a window.** Some apps (WhatsApp, for one)

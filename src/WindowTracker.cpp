@@ -9,6 +9,7 @@
 #include <string>
 #include <cstdlib>
 #include <vector>
+#include <vector>
 
 WindowTracker* WindowTracker::s_instance = nullptr;
 
@@ -32,6 +33,12 @@ constexpr ULONGLONG kBurstDurationMs = 1200;
 // it on every reorder; after this many immediate fixes in one second the rest wait for the
 // resync timer.
 constexpr unsigned kMaxReorderFixesPerSecond = 20;
+// How long after a window appears WinPin keeps taking an always-on-top state it didn't give
+// it back off (apps can restore their own a moment after showing the window).
+constexpr ULONGLONG kNewWindowGraceMs = 3000;
+// A window hidden and shown again within this long is the same window carrying on (apps hide
+// and re-show a window to change some of its styles), not one opened again.
+constexpr ULONGLONG kReshowIsSameWindowMs = 1000;
 // A pin/unpin that didn't take is re-applied this often, at most this many times.
 constexpr UINT kToggleRetryMs = 50;
 constexpr unsigned kToggleRetries = 6;
@@ -159,6 +166,7 @@ void WindowTracker::OnTimerTick() {
     for (auto& [hwnd, tracked] : m_tracked) {
         if (tracked.visible) RepositionOverlay(hwnd);
     }
+    UnpinNewWindows();
     m_locator.CheckWorker();
     SampleBackgrounds(false);
     ULONGLONG took = GetTickCount64() - start;
@@ -375,6 +383,50 @@ void WindowTracker::OnReorder() {
         return;
     }
     m_reorderFixes += FixStacking(L"a z-order change", 0);
+    UnpinNewWindows(); // being made topmost is a z-order change too
+}
+
+void WindowTracker::NoteShown(HWND hwnd) {
+    if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) return;
+    ULONGLONG now = GetTickCount64();
+    auto hidden = m_hiddenAt.find(hwnd);
+    if (hidden != m_hiddenAt.end()) {
+        bool sameWindow = now - hidden->second < kReshowIsSameWindowMs;
+        m_hiddenAt.erase(hidden);
+        if (sameWindow) return;
+    }
+    m_appeared[hwnd] = now;
+}
+
+void WindowTracker::UnpinIfNew(HWND hwnd) {
+    auto it = m_appeared.find(hwnd);
+    if (it == m_appeared.end()) return;
+    if (GetTickCount64() - it->second > kNewWindowGraceMs || !IsWindow(hwnd)) {
+        m_appeared.erase(it);
+        return;
+    }
+    if (!m_tracked.count(hwnd) || !IsTopmost(hwnd)) return;
+    // A window owned by one that is on top must stay above it (Windows makes it topmost for
+    // that reason), and taking it off would take its owner off too.
+    HWND owner = GetWindow(hwnd, GW_OWNER);
+    if (owner && IsWindowVisible(owner) && IsTopmost(owner)) {
+        WP_TRACE(L"new window %p is on top with its owner %p: left as it is", hwnd, owner);
+        m_appeared.erase(it);
+        return;
+    }
+    ToggleResult result = TopmostToggle::Toggle(hwnd, true);
+    WP_TRACE(L"new window %p '%s' opened always-on-top: made normal, result %d, topmost now %d", hwnd,
+             TitleForTrace(hwnd).c_str(), static_cast<int>(result), IsTopmost(hwnd) ? 1 : 0);
+    // Keep watching until the grace period ends, in case the app puts it back on top.
+    RepositionOverlay(hwnd);
+}
+
+void WindowTracker::UnpinNewWindows() {
+    if (m_appeared.empty()) return;
+    std::vector<HWND> windows;
+    windows.reserve(m_appeared.size());
+    for (const auto& [hwnd, when] : m_appeared) windows.push_back(hwnd);
+    for (HWND hwnd : windows) UnpinIfNew(hwnd);
 }
 
 BOOL CALLBACK WindowTracker::EnumWindowsProcThunk(HWND hwnd, LPARAM lParam) {
@@ -424,6 +476,7 @@ void WindowTracker::ConsiderWindow(HWND hwnd) {
         AddWindow(hwnd);
     }
     UpdateVisibility(hwnd, true);
+    UnpinIfNew(hwnd);
     RepositionOverlay(hwnd);
 }
 
@@ -444,8 +497,12 @@ void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idCh
     if (m_overlayHwnds.count(hwnd)) return; // ignore feedback from our own overlays moving
 
     switch (event) {
-        case EVENT_OBJECT_CREATE:
         case EVENT_OBJECT_SHOW:
+            NoteShown(hwnd);
+            ConsiderWindow(hwnd);
+            break;
+
+        case EVENT_OBJECT_CREATE:
         case EVENT_SYSTEM_MINIMIZEEND:
         case EVENT_OBJECT_UNCLOAKED:
             // Some windows (Firefox, UWP apps, windows on another virtual desktop) are shown
@@ -472,10 +529,18 @@ void WindowTracker::HandleEvent(DWORD event, HWND hwnd, LONG idObject, LONG idCh
 
         case EVENT_OBJECT_DESTROY:
             if (m_tracked.count(hwnd)) WP_TRACE(L"destroyed %p", hwnd);
+            m_appeared.erase(hwnd);
+            m_hiddenAt.erase(hwnd);
             RemoveWindow(hwnd);
             break;
 
         case EVENT_OBJECT_HIDE:
+            if (m_tracked.count(hwnd)) {
+                m_hiddenAt[hwnd] = GetTickCount64();
+                UpdateVisibility(hwnd, false);
+            }
+            break;
+
         case EVENT_SYSTEM_MINIMIZESTART:
             if (m_tracked.count(hwnd)) UpdateVisibility(hwnd, false);
             break;
@@ -630,6 +695,7 @@ void WindowTracker::ToggleWindow(HWND hwnd) {
     // changed it since (the app itself, another tool), and toggling from a stale state would
     // re-apply the state the window already has, so the click would seem to do nothing.
     bool wasPinned = IsTopmost(hwnd);
+    m_appeared.erase(hwnd); // the owner decides from here on
     // A new click on this pin supersedes a retry of the last one.
     if (m_retryTimer && m_retryHwnd == hwnd) {
         KillTimer(nullptr, m_retryTimer);
@@ -691,6 +757,7 @@ void WindowTracker::ToggleForeground() {
         if (wcscmp(cls, shellClass) == 0) return;
     }
     bool wasPinned = IsTopmost(hwnd);
+    m_appeared.erase(hwnd);
     ToggleResult result = TopmostToggle::Toggle(hwnd, wasPinned);
     WP_TRACE(L"shortcut: toggled untracked %p '%s', result %d", hwnd, TitleForTrace(hwnd).c_str(),
              static_cast<int>(result));
