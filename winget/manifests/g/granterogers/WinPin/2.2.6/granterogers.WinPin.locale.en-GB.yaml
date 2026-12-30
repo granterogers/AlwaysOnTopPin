@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+PackageIdentifier: granterogers.WinPin
+PackageVersion: 2.2.6
+PackageLocale: en-GB
+Publisher: Grant Rogers
+PublisherUrl: https://github.com/granterogers
+PublisherSupportUrl: https://github.com/granterogers/AlwaysOnTopPin/issues
+PackageName: WinPin
+PackageUrl: https://github.com/granterogers/AlwaysOnTopPin
+License: MIT
+LicenseUrl: https://github.com/granterogers/AlwaysOnTopPin/blob/main/LICENSE
+ShortDescription: A pin button on every window's title bar. Click it to keep that window always on top.
+Description: WinPin adds a pin next to the minimize button of every window with a title bar. Click it to keep the window on top of all others, click again to let it go, or press Ctrl+Win+T. The pin matches the Windows 10 and 11 caption buttons in light, dark, accent-coloured and high-contrast title bars, and pinned windows get a thin blue border. It runs in the system tray, needs no admin rights and updates itself.
+Moniker: winpin
+Tags:
+- always-on-top
+- pin
+- productivity
+- system-tray
+- title-bar
+- topmost
+- utility
+- window-management
+ReleaseNotesUrl: https://github.com/granterogers/AlwaysOnTopPin/releases/tag/v2.2.6
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

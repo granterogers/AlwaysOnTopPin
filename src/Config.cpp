@@ -1,4 +1,5 @@
 #include "Config.h"
+#include "ExePath.h"
 #include <shellapi.h>
 #include <fstream>
 #include <algorithm>
@@ -43,9 +44,7 @@ bool ReadEntries(const std::wstring& path, std::unordered_set<std::wstring>& out
 } // namespace
 
 std::wstring Config::GetExePath() const {
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return path;
+    return RealExePath();
 }
 
 std::wstring Config::GetExeDir() const {

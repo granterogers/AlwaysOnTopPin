@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.6**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.7**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -321,6 +321,16 @@ both images; see the CHANGELOG for what v2.0 failed.
   release builds compile that out. `update-test.yml` uses them with a local fake release.
 - Users on v1.x have no updater: they need the install command once.
 - Update `CHANGELOG.md` with each release.
+- **winget** (`granterogers.WinPin`, portable, x64 + ARM64, command `winpin`): the manifests live
+  in `winget/manifests/...` in the same layout as `microsoft/winget-pkgs`; `winget.yml` updates
+  winget on a VM, runs `winget validate`, installs from them, starts `winpin` (with
+  CreateProcess: ShellExecute can block on a hidden "run this file?" prompt for a downloaded
+  file) and uninstalls. The first version (2.2.6) was submitted from the owner's fork
+  `granterogers/winget-pkgs` (branch `granterogers.WinPin-2.2.6`); the PR itself must be opened
+  from the owner's account. Once the package is accepted and a classic token with `public_repo`
+  scope is saved as the `WINGET_TOKEN` secret, `release.yml`'s last step submits each new
+  version (winget-releaser); without the secret it is skipped. A winget-installed WinPin still
+  updates itself in its winget folder; `winget upgrade` replaces it too, which is harmless.
 
 ## 8. Roadmap / suggested next steps
 

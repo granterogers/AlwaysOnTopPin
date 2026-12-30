@@ -2,6 +2,7 @@
 #include "Json.h"
 #include "version.h"
 #include "Trace.h"
+#include "ExePath.h"
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -49,12 +50,7 @@ struct UpdateResult {
 
 // ---------- paths, log ----------
 
-std::wstring ExePath() {
-    std::wstring path(32768, L'\0');
-    DWORD n = GetModuleFileNameW(nullptr, &path[0], static_cast<DWORD>(path.size()));
-    path.resize(n);
-    return path;
-}
+std::wstring ExePath() { return RealExePath(); }
 
 std::wstring ExeDir() {
     std::wstring p = ExePath();
@@ -496,6 +492,7 @@ bool Updater::DeleteLeftovers() {
 }
 
 void Updater::Start() {
+    Log(L"exe: " + ExePath());
     if (StartedByUpdate()) {
         Log(L"started after update");
         if (HasArg(L"--notify") && Notify) {
