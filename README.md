@@ -45,6 +45,16 @@ irm https://github.com/granterogers/AlwaysOnTopPin/releases/latest/download/inst
 That's it. WinPin starts right away, starts with Windows from now on, and keeps itself up to
 date. Look for the pin in the system tray.
 
+**Or with winget** (submitted to the Windows Package Manager; this works once Microsoft's review
+approves the listing):
+
+```powershell
+winget install granterogers.WinPin
+```
+
+Then run `winpin` in a new terminal window to start it, and tick **Run at Startup** in its tray
+menu if you want it to start with Windows.
+
 <details>
 <summary><b>Other ways to install</b></summary>
 
@@ -149,6 +159,15 @@ without a pin (full-screen or borderless).
 <td><img src="docs/images/state-dark-pinned-hover.png" alt="Dark title bar, pinned, hovering" width="200"></td>
 </tr>
 </table>
+
+<br>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/apps-dark.png">
+    <img alt="WinPin's pin, pinned, on the title bars of ChatGPT, Figma, Notepad++, Obsidian, Microsoft Teams and Microsoft To Do" src="docs/images/apps-light.png" width="92%">
+  </picture>
+</p>
 
 ## Using WinPin
 
@@ -278,6 +297,11 @@ registry under `HKCU\Software\WinPin`.
 </details>
 
 ## Uninstall
+
+Installed with winget: right-click the tray icon, choose **Exit**, then run
+`winget uninstall granterogers.WinPin`.
+
+Installed with the one-line installer:
 
 1. Right-click the tray icon and choose **Exit**.
 2. Delete the `%LOCALAPPDATA%\Programs\WinPin` folder.
