@@ -36,23 +36,37 @@ jobs:
 
       - name: Validate, install, run, uninstall
         shell: pwsh
+        timeout-minutes: 15
         run: |
           $ErrorActionPreference = 'Stop'
           $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          # winget can stay alive after it has finished on a CI VM; give every call a time limit.
+          function Winget([string[]]$a, [int]$sec = 300) {
+            "-- winget $($a -join ' ')"
+            $o = "$env:RUNNER_TEMP\wg-out.txt"
+            $p = Start-Process winget -ArgumentList $a -NoNewWindow -PassThru -RedirectStandardOutput $o
+            $null = $p.Handle
+            $done = $p.WaitForExit($sec * 1000)
+            $out = Get-Content $o -ErrorAction SilentlyContinue | Where-Object { $_ -match '\w' }
+            $out | Write-Host
+            if (-not $done) { $p | Stop-Process -Force; Write-Host "(winget still running after $sec s, stopped)" }
+            $script:wgOut = $out
+            return $(if ($done) { $p.ExitCode } else { $null })
+          }
           foreach ($dir in Get-ChildItem winget\manifests -Recurse -Filter *.installer.yaml | ForEach-Object DirectoryName) {
             "== $dir"
-            $out = winget validate --manifest $dir --disable-interactivity
-            $code = $LASTEXITCODE
-            $out
+            $code = Winget @('validate', '--manifest', $dir, '--disable-interactivity')
             # -1978335192 = validation succeeded with warnings. The only warning allowed is the
             # schema header one an older winget gives for a newer schema version.
-            $other = @($out | Where-Object { $_ -match 'Warning:' -and $_ -notmatch 'schema header URL' })
-            if ($code -and -not ($code -eq -1978335192 -and $other.Count -eq 0)) { throw "winget validate failed ($code)" }
-            winget settings --enable LocalManifestFiles
-            winget install --manifest $dir --accept-package-agreements --accept-source-agreements --disable-interactivity
-            if ($LASTEXITCODE) { throw "winget install failed ($LASTEXITCODE)" }
+            $other = @($wgOut | Where-Object { $_ -match 'Warning:' -and $_ -notmatch 'schema header URL' })
+            if ($code -ne 0 -and -not ($code -eq -1978335192 -and $other.Count -eq 0)) { throw "winget validate failed ($code)" }
+            $null = Winget @('settings', '--enable', 'LocalManifestFiles') 60
+            $code = Winget @('install', '--manifest', $dir, '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+            if (-not ($wgOut -match 'Successfully installed')) { throw "winget install failed ($code)" }
             $link = "$env:LOCALAPPDATA\Microsoft\WinGet\Links\winpin.exe"
+            "-- checking $link"
             if (-not (Test-Path $link)) { throw 'winget did not create the winpin command' }
+            "-- starting winpin"
             Start-Process $link
             Start-Sleep 5
             $p = Get-Process WinPin -ErrorAction SilentlyContinue
@@ -60,7 +74,8 @@ jobs:
             "WinPin running from $($p[0].Path)"
             $p | Stop-Process -Force
             Start-Sleep 1
-            winget uninstall --manifest $dir --disable-interactivity
-            if ($LASTEXITCODE) { throw "winget uninstall failed ($LASTEXITCODE)" }
+            $code = Winget @('uninstall', '--manifest', $dir, '--disable-interactivity')
+            if (-not ($wgOut -match 'Successfully uninstalled')) { throw "winget uninstall failed ($code)" }
             if (Test-Path $link) { throw 'winpin command left behind after uninstall' }
+            "-- all good"
           }
