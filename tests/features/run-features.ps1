@@ -44,8 +44,24 @@ public static class PinMe {
         var f = new Form();
         // "raise": like some apps (Chromium-based ones among them), bring its own window back to
         // the top of the z-order on every click, without any change of foreground window.
-        if (args.Length > 2 && args[2] == "raise")
+        string mode = args.Length > 2 ? args[2] : "";
+        if (mode == "raise")
             f.MouseDown += (s, e) => SetWindowPos(f.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        // "ontop": opens already always-on-top. "lateontop": makes itself always-on-top a moment
+        // after it opens (as apps that restore their own state do). "owned": opens a window it
+        // owns a few seconds after it opens, like a dialog.
+        if (mode == "ontop") f.TopMost = true;
+        if (mode == "lateontop" || mode == "owned") {
+            var t = new Timer { Interval = mode == "owned" ? 5000 : 700 };
+            t.Tick += (s, e) => {
+                t.Stop();
+                if (mode == "lateontop") { f.TopMost = true; return; }
+                var d = new Form { Text = f.Text + " dialog", StartPosition = FormStartPosition.Manual,
+                                   Location = new Point(f.Left + 60, f.Top + 60), Size = new Size(300, 200) };
+                d.Show(f);
+            };
+            f.Shown += (s, e) => t.Start();
+        }
         f.Text = args.Length > 0 ? args[0] : "pinme";
         f.StartPosition = FormStartPosition.Manual;
         f.Location = new Point(args.Length > 1 ? int.Parse(args[1]) : 100, 120);
@@ -193,6 +209,46 @@ foreach ($mode in @('plain', 'raise')) {
     Check "clicks ($mode): pin stays on screen" ([ClickWatch]::LongestGapMs -le 40) "longest gap $([ClickWatch]::LongestGapMs) ms"
     Stop-Process -Id ([H]::PidOf($c)) -Force -ErrorAction SilentlyContinue
 }
+
+# ---------------------------------------------------------------- new windows always open unpinned
+# Only the owner pins windows: a window that opens on top (an app reusing a window that was
+# pinned before, or setting it itself) is made normal, but nothing the owner pinned is undone.
+Get-Process pinme2 -ErrorAction SilentlyContinue | Stop-Process -Force
+foreach ($mode in @('ontop', 'lateontop')) {
+    $n = Start-PinMe "WinPin new window $mode" 40 $mode
+    if ($n -eq [IntPtr]::Zero) { Check "new window ($mode): test window found" $false; continue }
+    Start-Sleep 4
+    Check "new window ($mode): opens unpinned" (-not [H]::IsTopmost($n)) "topmost=$([H]::IsTopmost($n))"
+    Stop-Process -Id ([H]::PidOf($n)) -Force -ErrorAction SilentlyContinue
+}
+
+$r = Start-PinMe 'WinPin reopen test' 40
+[H]::Activate($r); Start-Sleep 1
+Hotkey $r
+Check 'reopen: pinned by the owner' (WaitTopmost $r $true) "topmost=$([H]::IsTopmost($r))"
+Start-Sleep 4  # past the few seconds in which a new window is watched
+Check 'reopen: stays pinned' ([H]::IsTopmost($r))
+[void][H]::ShowWindow($r, 6); Start-Sleep 1; [void][H]::ShowWindow($r, 9); Start-Sleep 2
+Check 'reopen: minimized and restored, still pinned' ([H]::IsTopmost($r))
+[void][H]::ShowWindow($r, 0); Start-Sleep -Milliseconds 150; [void][H]::ShowWindow($r, 5); Start-Sleep 2
+Check 'reopen: hidden for a moment, still pinned' ([H]::IsTopmost($r))
+Stop-WinPin
+$winpin = Start-WinPin
+Start-Sleep 3
+Check 'reopen: WinPin restarted, still pinned' ([H]::IsTopmost($r))
+[void][H]::ShowWindow($r, 0); Start-Sleep 3; [void][H]::ShowWindow($r, 5); Start-Sleep 4
+Check 'reopen: closed and opened again, unpinned' (-not [H]::IsTopmost($r)) "topmost=$([H]::IsTopmost($r))"
+Stop-Process -Id ([H]::PidOf($r)) -Force -ErrorAction SilentlyContinue
+
+$o = Start-PinMe 'WinPin owner test' 40 'owned'
+[H]::Activate($o); Start-Sleep 1
+Hotkey $o
+Check 'dialog: owner pinned' (WaitTopmost $o $true)
+$d = [H]::WaitFind('pinme2', [regex]::Escape('WinPin owner test dialog'), $null, 15000)
+Start-Sleep 4
+Check 'dialog: opens above its pinned window' ($d -ne [IntPtr]::Zero -and [H]::IsTopmost($d)) "found=$($d -ne [IntPtr]::Zero) topmost=$([H]::IsTopmost($d))"
+Check 'dialog: its window stays pinned' ([H]::IsTopmost($o))
+Stop-Process -Id ([H]::PidOf($o)) -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- settings left by v2.2.0
 # The v2.2.0 "Always Pin" list is removed at start-up and no longer pins anything.

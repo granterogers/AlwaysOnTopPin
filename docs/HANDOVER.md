@@ -1,6 +1,6 @@
 # WinPin — Handover
 
-Status as of **v2.2.5**. This document is for whoever (human or AI) picks the project up next.
+Status as of **v2.2.6**. This document is for whoever (human or AI) picks the project up next.
 
 ## 1. What it is
 
@@ -240,7 +240,18 @@ Explorer restarts re-add the tray icon; display, DPI, theme and metric changes r
     window already, so the topmost change works anyway.
 25. **Right-click on a pin does nothing** (owner's requirement since v2.2.1): `PinOverlay`
     swallows the right-button messages. v2.2.0's pin menu and "Always Pin" rule were removed.
-26. **ARM64:** `app.manifest` must not name `amd64` (now `*`), or the ARM64 exe fails with a
+26. **New windows open unpinned** (owner's requirement since v2.2.6: "it always has to be
+    manually set by me"). Apps that hide a window on close and show the same HWND again keep
+    its `WS_EX_TOPMOST`, and some apps restore their own topmost state. `NoteShown` records
+    each top-level `EVENT_OBJECT_SHOW` (a re-show within 1 s of a hide is the same window
+    carrying on, e.g. a style change); for 3 s after that `UnpinIfNew` (from `ConsiderWindow`,
+    `OnReorder` and the resync tick) sets `HWND_NOTOPMOST` on a tracked window that is topmost.
+    Exceptions: a pin click or the shortcut ends the watch; windows open when WinPin starts are
+    never in the list (updates and restarts unpin nothing); a window whose visible owner is
+    topmost is left alone (Windows makes owned windows of a topmost owner topmost, and
+    `HWND_NOTOPMOST` on an owned window also drops its owner). Feature test: "new window",
+    "reopen" and "dialog" checks.
+27. **ARM64:** `app.manifest` must not name `amd64` (now `*`), or the ARM64 exe fails with a
     side-by-side error. The updater picks its asset at compile time (`_M_ARM64` ->
     `WinPin-arm64.exe`); install.ps1 reads the native architecture from the registry because
     PowerShell itself may be running emulated.
