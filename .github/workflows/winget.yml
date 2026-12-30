@@ -42,7 +42,7 @@ jobs:
           $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
           # winget can stay alive after it has finished on a CI VM; give every call a time limit.
           function Winget([string[]]$a, [int]$sec = 300) {
-            "-- winget $($a -join ' ')"
+            Write-Host "-- winget $($a -join ' ')"
             $o = "$env:RUNNER_TEMP\wg-out.txt"
             $p = Start-Process winget -ArgumentList $a -NoNewWindow -PassThru -RedirectStandardOutput $o
             $null = $p.Handle
