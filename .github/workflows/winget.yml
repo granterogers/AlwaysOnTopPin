@@ -20,8 +20,11 @@ jobs:
         run: |
           # The runner image's winget is older than the manifest schema the winget-pkgs
           # pipeline uses; bring it up to date first.
-          Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
-          Install-Module Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
+          if (Get-Command Install-PSResource -ErrorAction SilentlyContinue) {
+            Install-PSResource Microsoft.WinGet.Client -TrustRepository -Scope CurrentUser
+          } else {
+            Install-Module Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
+          }
           Repair-WinGetPackageManager -AllUsers -Latest -Force
           "$env:LOCALAPPDATA\Microsoft\WindowsApps" | Out-File -Append $env:GITHUB_PATH
           winget --version
