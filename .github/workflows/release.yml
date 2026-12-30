@@ -28,6 +28,10 @@ jobs:
     runs-on: windows-2025
     env:
       GH_TOKEN: ${{ github.token }}
+      # Optional: a classic GitHub token with public_repo scope, saved as the WINGET_TOKEN secret,
+      # lets each release open its winget update (a pull request to microsoft/winget-pkgs from the
+      # owner's fork). Without it this step is skipped and winget updates are submitted by hand.
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
       PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
     steps:
       - uses: actions/checkout@v4
@@ -130,3 +134,13 @@ jobs:
           $ver = '${{ steps.v.outputs.version }}'
           gh release create "v$ver" dist\WinPin.exe dist\WinPin.exe.sha256 dist\WinPin-arm64.exe dist\WinPin-arm64.exe.sha256 dist\install.ps1 `
             --title "WinPin v$ver" --notes-file dist\release-notes.md --target $env:GITHUB_SHA
+
+      - name: Submit the update to winget
+        if: steps.v.outputs.exists == 'false' && env.PUBLISH == 'true' && env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: granterogers.WinPin
+          version: ${{ steps.v.outputs.version }}
+          release-tag: v${{ steps.v.outputs.version }}
+          installers-regex: '^WinPin(-arm64)?\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
